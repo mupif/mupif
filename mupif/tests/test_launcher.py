@@ -50,6 +50,12 @@ from mupif.launcher import PixiLauncher
 from mupif.tests import fakepixi
 
 
+#: tests running the fake pixi: it is a Python script started by its "#!" line, and the environment
+#: it "installs" has a shell-script bin/python; Windows can run neither (WinError 193). PixiLauncher
+#: itself supports Windows (python.exe of the environment), only this fake does not.
+needsPosixFake = pytest.mark.skipif(sys.platform.startswith('win'), reason='the fake pixi is a POSIX script')
+
+
 @pytest.fixture
 def pkg(tmp_path):
     d = tmp_path / 'pkg'
@@ -59,6 +65,7 @@ def pkg(tmp_path):
     return d
 
 
+@needsPosixFake
 def test_pixi_prepare_installs_once_and_activates(tmp_path, pkg):
     pixi = fakepixi.install(tmp_path)
     la = PixiLauncher(pkg, environment='solver', pixi=pixi, extraEnv={'LIC': 'x'}, extraPath=['/opt/tool/bin'])
@@ -80,6 +87,7 @@ def test_pixi_prepare_installs_once_and_activates(tmp_path, pkg):
     assert out.stdout.strip() == 'solver'
 
 
+@needsPosixFake
 def test_pixi_install_failure_reported(tmp_path, pkg):
     (pkg / 'FAIL').write_text('')
     la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path))
@@ -140,6 +148,11 @@ from mupif.tests import fakeapptainer
 
 H = 'a' * 64
 
+#: Apptainer runs on Linux only; the tests below would also fail on Windows by design: a package
+#: path "C:\..." contains ":", which a --bind specification (src:dst:opts) cannot express, so the
+#: launcher refuses it -- besides the fake apptainer being a POSIX script, like the fake pixi.
+needsLinuxApptainer = pytest.mark.skipif(sys.platform.startswith('win'), reason='Apptainer runs on Linux only')
+
 
 @pytest.fixture
 def fakeApptainer(tmp_path):
@@ -148,6 +161,7 @@ def fakeApptainer(tmp_path):
     return d, fakeapptainer.install(d)
 
 
+@needsLinuxApptainer
 def test_apptainer_pulls_registry_image_once(tmp_path, pkg, fakeApptainer):
     bindir, exe = fakeApptainer
     la = ApptainerLauncher(pkg, image=f'docker://ghcr.io/x/m@sha256:{H}', apptainer=exe)
@@ -163,6 +177,7 @@ def test_apptainer_pulls_registry_image_once(tmp_path, pkg, fakeApptainer):
     assert len(fakeapptainer.calls(bindir)) == 1
 
 
+@needsLinuxApptainer
 def test_apptainer_pull_failure(tmp_path, pkg, fakeApptainer):
     la = ApptainerLauncher(pkg, image=f'docker://ghcr.io/x/missing@sha256:{H}', apptainer=fakeApptainer[1])
     with pytest.raises(RuntimeError, match='failed to get image'):
@@ -170,6 +185,7 @@ def test_apptainer_pull_failure(tmp_path, pkg, fakeApptainer):
     assert not la.sif.exists() and list(la.sif.parent.iterdir()) == []
 
 
+@needsLinuxApptainer
 def test_apptainer_sif_file_verified(tmp_path, pkg, fakeApptainer):
     sif = tmp_path / 'shared' / 'model.sif'
     sif.parent.mkdir()
@@ -188,6 +204,7 @@ def test_apptainer_sif_file_verified(tmp_path, pkg, fakeApptainer):
     assert not la2.sif.exists() and list(la2.sif.parent.iterdir()) == []
 
 
+@needsLinuxApptainer
 def test_apptainer_command_and_env(tmp_path, pkg, fakeApptainer):
     exe = fakeApptainer[1]
     la = ApptainerLauncher(pkg, image=f'oras://r/m@sha256:{H}', gpu=True, python='/opt/py/bin/python', binds=['/opt/abaqus'],
@@ -208,6 +225,7 @@ def test_apptainer_command_and_env(tmp_path, pkg, fakeApptainer):
         ApptainerLauncher(pkg, image=f'oras://r/m@sha256:{H}', binds=['/a:b'], apptainer=exe)
 
 
+@needsLinuxApptainer
 def test_apptainer_job_runs(tmp_path, pkg, fakeApptainer):
     'Through the fake: the job sees the package on PYTHONPATH, the variables passed in, not the server ones.'
     la = ApptainerLauncher(pkg, image=f'docker://r/m@sha256:{H}', apptainer=fakeApptainer[1], extraEnv={'LIC': 'x'})
