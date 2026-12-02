@@ -46,6 +46,9 @@ class TemporalProperty(Property, DbDictable):
             q = Quantity(value=[q.value for q in qq], unit=qq[0].unit)
         return ConstantProperty(quantity=q, propID=self.propID, valueType=self.valueType)
 
+    def getTimes(self):
+        return self.times
+
     def to_db_dict_impl(self):
         return {
             'ClassName': 'TemporalProperty',
