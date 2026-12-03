@@ -12,7 +12,8 @@ Key features of MuPIF include:
 
 MuPIF is written in Python and can be used on various operating systems, making it a versatile tool for researchers and engineers.
 
-[![Build status](https://github.com/mupif/mupif/actions/workflows/mupif.yml/badge.svg)](https://github.com/mupif/mupif/actions/workflows/mupif.yml)
+[![Build](https://github.com/mupif/mupif/actions/workflows/mupif.yml/badge.svg)](https://github.com/mupif/mupif/actions/workflows/mupif.yml)
+[![codecov](https://codecov.io/gh/mupif/mupif/branch/master/graph/badge.svg)](https://codecov.io/gh/mupif/mupif)
 [![PyPI version](https://badge.fury.io/py/mupif.svg)](https://badge.fury.io/py/mupif)
 [![Downloads](https://pepy.tech/badge/mupif)](https://pepy.tech/project/mupif)
 [![Downloads](https://pepy.tech/badge/mupif/month)](https://pepy.tech/project/mupif)
