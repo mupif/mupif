@@ -12,6 +12,7 @@ User manual
    workflow-dev.rst
    digital-twin.rst
    distributed.rst
+   mupifdb.rst
    hpc.rst
    vpn.rst
    resources.rst
