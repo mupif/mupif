@@ -18,7 +18,7 @@
 # -- Project information -----------------------------------------------------
 
 project = 'MuPIF'
-copyright = '2021, Bořek Patzák, Vít Šmilauer'
+copyright = '2010-2026, Bořek Patzák, Vít Šmilauer and contributors'
 author = 'Bořek Patzák, Vít Šmilauer'
 # (Czech Technical University, Faculty of Civil Engineering, Department of Mechanics, Thákurova 7, 16629, Prague, Czech Republic.)'
 
@@ -121,7 +121,7 @@ html_context=dict(
     github_user='mupif',
     github_repo='mupif',
     display_github=True,
-    github_version='dev',
+    github_version='master',
     conf_py_path='mupif/doc/source'
 )
 

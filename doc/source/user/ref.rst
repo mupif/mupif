@@ -1,3 +1,5 @@
+.. _sect-references:
+
 References
 ==============
 
@@ -6,16 +8,14 @@ References
 #. D1.2 Software Requirements Specification Document for Cloud
    Computing, MMP Project, 2015.
 
-#. Python Software Foundation. Python Language Reference, version 3.5.
-   Available at `http://www.python.org <http://www.python.org/>`__
+#. Python Software Foundation. The Python Language Reference.
+   Available at `https://docs.python.org/3/reference/ <https://docs.python.org/3/reference/>`__
 
-#. Pyro - Python Remote Objects,
-   ` <http://pythonhosted.org/Pyro5>`__\ http://pythonhosted.org/Pyro
+#. Pyro5 - Python Remote Objects, `https://pyro5.readthedocs.io <https://pyro5.readthedocs.io>`__
 
 #. B. Patzák, D. Rypl, and J. Kruis. MuPIF – a distributed multi-physics
-   integration tool. Advances in Engineering Software, 60–61(0):89 – 97,
-   2013
-   (http://www.sciencedirect.com/science/article/pii/S0965997812001329).
+   integration tool. Advances in Engineering Software, 60–61:89–97, 2013,
+   `doi:10.1016/j.advengsoft.2012.09.005 <https://doi.org/10.1016/j.advengsoft.2012.09.005>`__.
 
 #. B. Patzak, V. Smilauer, and G. Pacquaut, accepted presentation &
    paper “\ *Design of a Multiscale Modelling Platform*\ ” at the
@@ -46,6 +46,15 @@ References
 #. Boost.Python, a C++ library which enables seamless interoperability between C++ and the Python programming language, http://boostorg.github.io/python/doc/html/index.html, 2023.
 
 #. pybind11 — Seamless operability between C++11 and Python, https://pybind11.readthedocs.io/en/stable/, 2023.
+
+#. B. Patzák, S. Šulc, V. Šmilauer: Towards digital twins: Design of an entity data model in the
+   MuPIF simulation platform. Advances in Engineering Software 197 (2024) 103733,
+   `doi:10.1016/j.advengsoft.2024.103733 <https://doi.org/10.1016/j.advengsoft.2024.103733>`__.
+
+#. D. Campagna, A. Del Piccolo, K. Kaklamanis, S. Šulc, et al.: Streamlining Multi-scale Materials
+   Modeling: The MUSICODE Low-Code Approach for Simulation Workflows and Executable MODAs.
+   Integrating Materials and Manufacturing Innovation 14 (2025) 136–152,
+   `doi:10.1007/s40192-025-00395-5 <https://doi.org/10.1007/s40192-025-00395-5>`__.
 
 
 

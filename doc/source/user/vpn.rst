@@ -20,7 +20,7 @@ connect to the VPN. `Wireguard <https://wireguard.org/>`__ is a major
 implementation of VPN, and is supported on many platforms, including
 Linux, Windows, Android and others.
 
-Using VPN with MuPIF, the infrastructure must be set up beforhand, but clients
+Using VPN with MuPIF, the infrastructure must be set up beforehand, but clients
 can communicate in a secure manner without any additional provisions -
 it is thus safe to pass unencrypted data over the VPN, as authentication
 has been done already.
@@ -42,7 +42,7 @@ enough to accommodate all communication between clients combined.
 VPN Set-up
 ~~~~~~~~~~~~
 
-Since wireguard is realtively low-level VPN architecture, it is very flexible in terms of topology. MuPIF uses `Star network topology <https://en.wikipedia.org/wiki/Star_network>`__.
+Since WireGuard is a relatively low-level VPN architecture, it is very flexible in terms of topology. MuPIF uses `Star network topology <https://en.wikipedia.org/wiki/Star_network>`__.
 
 Becoming a part of the VPN network comprises the following:
 
@@ -76,29 +76,35 @@ Whenever node connects to the Wireguard endpoint, the following happens:
 .. warning:: Do not install the same Wireguard configuration on multiple machines. Simultaneous connection to the hub would result in connection malfunction. If you need to connect several machines, request several Wireguard configurations.
 
 
-Example of simulation scenario using VPN
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Running workflows over the VPN
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The process of allocating a new instance of remote application is
-illustrated on adapted version of the local thermo-mechanical scenario,
-already presented in `7. Developing user workflows <#_8g4hbmxvvsu4>`__.
-VPN mode can be enforced by issuing commands with *-m 2* at the end.
-Refer to *examples/Example07-stacTM-JobMan-distrib*.
+Once the VPN is up and ``MUPIF_NS`` points to the nameserver of the platform
+(:numref:`sect-connect-infrastructure`), workflows and servers are run exactly as locally: the
+model servers register in the nameserver with their VPN addresses and workflows find them there.
+For example, *examples/07-stacTM-JobMan-distrib* runs the thermal and mechanical models of the
+thermo-mechanical workflow on two model servers, which may run on different computers of the VPN.
 
-Online Monitoring tool
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-To monitor the status of VPN network as well as status of the MuPIF
-infrastructure, an online monitoring tool has been developed. It is
-based on OpenVPN-monitor tool, which monitors the status of VPN server
-and connected VPN clients. It has been extended to display stats about
-status of MuPIF infrastructure. It shows the status of the nameserver,
-the list of registered jobManagers, their connection information and
-number of running tasks. The monitoring tool is accessible from any web
-browser running on a computer connected to the VPN network.
-
-.. figure:: img/screen-vpn.png
-
-   Screenshot of VPN and platform monitoring tool
+The CI tests of mupif include a complete VPN setup in Docker (a hub with the nameserver and three
+clients on separate networks, running example 07), see ``tools/vpn/wireguard`` in the mupif
+repository.
 
 
+.. _sect-monitor:
+
+Monitoring the platform
+------------------------
+
+The status of a MuPIF platform is shown by the web monitor
+(`github.com/mupif/mupif-monitor <https://github.com/mupif/mupif-monitor>`__), served by the
+central node (at ``/mon/`` in the demo infrastructure). Its pages show:
+
+* **Overview**: the state of the platform at a glance;
+* **VPN**: the peers of the WireGuard VPN, their addresses and last handshakes;
+* **Nameserver**: the registered objects and their metadata;
+* **Model servers**: the model servers and their instances, running jobs and load;
+* **Schedulers**: the MuPIF DB schedulers with their counters of executions, load history and
+  last executions.
+
+The monitor reads this information from the safe REST API of MuPIF DB. The same information is
+available on the command line through ``python -m mupif`` (:numref:`sect-cli`).
