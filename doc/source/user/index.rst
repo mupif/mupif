@@ -10,6 +10,7 @@ User manual
    api.rst
    model-dev.rst
    workflow-dev.rst
+   digital-twin.rst
    distributed.rst
    hpc.rst
    vpn.rst
