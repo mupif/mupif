@@ -22,9 +22,9 @@ There are different HPC integration levels possible with different requirements.
 Here we follow the less intrusive (from the HPC perspective) integration, illustrated on :numref:`fig-hpc-integration`. The requirements are following: 
 
 - A dedicated platform user account needs to be set up on HPC side, allowing to perform file transfer and job submission. 
-  On HPC, standardized job scheduling subsystem is required ​(SLURM Workload manager, 2021)​,​ (Wikipedia article on Portable Batch System, 2021)​. 
+  On HPC, a standard job scheduling system is required (`Slurm <https://slurm.schedmd.com>`__, PBS / Torque).
 
-- External MuPIF node running ModelServer service for models to be executed on HPC (with MuPIF installation). 
+- An external MuPIF node running a model server for models to be executed on HPC (with MuPIF installation). 
   The node will also run individual model APIs, responsible for input collection, preparation of job scripts and their scheduling on HPCs, monitoring execution and result collection. 
   The node must have network connectivity to HPC infrastructure allowing to perform file transfer and job submission using HPC credentials.  
   
@@ -36,8 +36,22 @@ Here we follow the less intrusive (from the HPC perspective) integration, illust
 
  
 
-The MuPIF platform has been extended to provide dedicated HPC integration layer, that abstracts the various aspects of HPC integration: secure data transfer, 
-job submission and monitoring. Both mainstream job submission systems (PBS, SLURM) are supported. 
+MuPIF provides helpers for this pattern in :mod:`mupif.hpc_tool`: the class ``HPCTool`` submits a
+job script to a PBS/Torque or Slurm batch system (``SchedulingType.TORQUE`` / ``SLURM``), locally or
+on the login node of the cluster over ``ssh`` (``ssh_login='user@cluster'``, with key
+authentication), polls its status and waits until it is done (``submit_job``,
+``get_job_status``, ``wait_until_job_is_done``). The older module :mod:`mupif.pbs_tool` provides the
+same functions for PBS only. A model using it typically
 
+#. writes the input files of the solver in ``solveStep`` (from the data set by ``set``),
+#. transfers them to the cluster and submits the job script,
+#. waits until the job is done (``wait_until_job_is_done``), or returns at once when
+   ``solveStep`` runs in the background and reports completion by ``isSolved``,
+#. transfers the results back and parses them when the outputs are requested by ``get``.
 
+*examples/10-jobMan-distrib-PBS* shows a model server whose model submits its computation as a
+PBS job (it needs a batch system and is not run by ``runex.py``).
 
+Solvers on the cluster can be provided as Apptainer images (:numref:`sect-execution-servers`),
+which most HPC systems support without root privileges; the same image can then be used by
+execution servers and in batch jobs.
