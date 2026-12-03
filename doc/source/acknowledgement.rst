@@ -1,3 +1,5 @@
+.. _sect-acknowledgement:
+
 Acknowledgements
 ===================
 
