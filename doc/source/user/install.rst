@@ -47,7 +47,7 @@ Package only
 
 Install the latest version from the ``master`` branch on GitHub (re-run the command to update)::
 
-   pip install --upgrade git+https://github.com/mupif/mupif.git
+   pip install --upgrade git+https://github.com/mupif/mupif.git@master
 
 Full source (recommended for developers)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -66,9 +66,12 @@ Checking the installation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``mupif`` command line interface (``python -m mupif``, also installed as ``mupif-cli``) prints
-the installed version::
+the installed version (the repository, branch and commit it was installed from)::
 
    python -m mupif version
+
+In a git checkout (editable install), this command reads the repository and needs the
+``gitpython`` package (``pip install gitpython``).
 
 ``python -m mupif --help`` lists the other commands, which inspect a running platform
 (:numref:`sect-cli`).
