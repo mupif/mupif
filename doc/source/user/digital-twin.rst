@@ -54,8 +54,7 @@ backwards (how was this state obtained), and it can branch: several processes ma
 same state, representing alternative scenarios.
 
 .. mermaid::
-   :caption: States (nodes) and processes (edges) of a Digital Twin; process states give the
-             parameters of a process.
+   :caption: States (nodes) and processes (edges); a process state gives the process parameters.
 
    graph LR
       S1["EntityState #1"] -- "process (workflow execution)" --> S2["EntityState #2"]
