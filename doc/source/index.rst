@@ -1,8 +1,3 @@
-.. MuPIF documentation master file, created by
-   sphinx-quickstart on Fri Jan  8 18:22:16 2021.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
-
 Welcome to MuPIF's documentation!
 =================================
 
@@ -10,6 +5,11 @@ Welcome to MuPIF's documentation!
 .. only:: html
 
    .. image:: img/mupif-logo.png
+
+MuPIF combines a semantic Digital Twin with a distributed simulation platform: describe your
+system once, then run simulation workflows directly on its Digital Twin, with every result
+traceable to its origin. This is the user and reference manual of MuPIF; see also
+`www.mupif.org <https://www.mupif.org>`__.
 
 .. toctree::
    :maxdepth: 3
