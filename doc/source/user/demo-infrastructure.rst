@@ -86,7 +86,7 @@ all components.
 Using the demo
 ---------------
 
-Open http://localhost/ in a web browser. The landing page links to:
+Open ``http://localhost/`` in a web browser. The landing page links to:
 
 * ``/web/`` -- the MuPIF DB web interface: workflows, executions, their inputs, outputs and logs;
 * ``/mon/`` -- the platform monitor;
