@@ -7,7 +7,10 @@ User manual
    start-model.ipynb
    start-workflow.rst
    api.rst
-   dev.rst
+   model-dev.rst
+   workflow-dev.rst
+   distributed.rst
+   hpc.rst
    vpn.rst
    resources.rst
    ref.rst
