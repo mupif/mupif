@@ -185,7 +185,7 @@ space efficiently.
 
 * :obj:`~mupif.UnstructuredMesh`: a general mesh of :obj:`~mupif.Cell` objects (triangles,
   quadrilaterals, tetrahedra, bricks, linear or quadratic) and :obj:`~mupif.Vertex` objects;
-* ``mupif.uniformmesh.UniformRectilinearMesh``: a regular 2D / 3D grid (with XDMF output);
+* :obj:`mupif.uniformmesh.UniformRectilinearMesh`: a regular 2D / 3D grid (with XDMF output);
 * :obj:`~mupif.HeavyUnstructuredMesh`: an unstructured mesh stored in HDF5, for large meshes.
 
 :obj:`~mupif.BBox` (axis-aligned bounding box) supports the fast localization.
