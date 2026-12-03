@@ -1,245 +1,194 @@
 .. _sect-distributed-model:
 
-Distributed Model
-====================
+Distributed computing
+======================
 
-Common feature of parallel and distributed environments is a distributed
-data structure and concurrent processing on distributed processing
-nodes. This brings in an additional level of complexity that needs to be
-addressed. To facilitate execution and development of the simulation
-workflows, the platform provides the transparent communication mechanism
-that will take care of the network communication between the objects. An
-important feature is the transparency, which hides the details of remote
-communication to the user and allows to work with local and remote
-objects in the same way.
+A common feature of distributed environments is distributed data and concurrent processing on
+distributed nodes, which adds a level of complexity. To make the development and execution of
+distributed workflows easy, the platform provides a transparent communication mechanism which
+takes care of the network communication between objects. Transparency is the important feature:
+it hides the details of remote communication and allows to work with local and remote objects in
+the same way. A workflow developed and tested locally runs distributed without changes, except
+for where its models come from.
 
-The communication layer is built on `Pyro
-library <https://pythonhosted.org/Pyro5/>`__ [4], which provides a
-transparent distributed object system fully integrated into Python. It
-takes care of the network communication between the objects when they
-are distributed over different machines on the network. One just calls a
-method on a remote object as if it were a local object – the use of
-remote objects is (almost) transparent. This is achieved by the
-introduction of so-called proxies. A proxy is a special kind of object
-that acts as if it were the actual object. Proxies forward the calls to
-the remote objects, and pass the results back to the calling code. In
-this way, there is no difference between simulation script for local or
-distributed case, except for the initialization, where, instead of
-creating local object, one has to connect to the remote object.
+A distributed MuPIF platform consists of:
+
+* a **nameserver**, where all services and models are registered and found;
+* **model servers** and **execution servers** on the computers of the partners, which start model
+  instances on request;
+* workflows, run by the users or by the **scheduler** of MuPIF DB (:numref:`sect-mupifdb`);
+* a **VPN** joining all computers (:numref:`VPN`).
+
+The demo infrastructure (:numref:`sect-demo-infrastructure`) runs all central services in one
+container.
+
+
+Communication layer
+--------------------
+
+The communication layer is built on `Pyro5 <https://pyro5.readthedocs.io>`__, which provides a
+transparent distributed object system fully integrated into Python. It takes care of the network
+communication between objects when they are distributed over different machines. One just calls a
+method on a remote object as if it were a local object. This is achieved by so-called proxies: a
+proxy is a special kind of object which acts as if it were the actual object; it forwards the
+calls to the remote object and passes the results back to the calling code. There is thus no
+difference between a workflow for the local and the distributed case, except for the
+initialization, where instead of creating a local object, one connects to a remote one.
 
 .. _fig-local-remote-comm:
 .. figure:: img/local-remote-comm.*
 
    Comparison of local vs. remote object communication scenarios
 
+To make an object remotely accessible, it is registered with a daemon, a server-side object which
+dispatches incoming remote method calls to the appropriate objects. The process of object
+registration and of communication with remote objects (compared to local objects) is illustrated
+in :numref:`fig-local-remote-comm`.
 
-To make an object remotely accessible, it has to be registered with the
-daemon, a special object containing server side logic which dispatches
-incoming remote method calls to the appropriate objects. To enable
-runtime discovery of the registered objects, the name server is
-provided, offering a phone book for Pyro objects, allowing to search for
-objects based on logical name. The name server provides a mapping
-between logical name and exact location of the object in the network, so
-called uniform resource identifier (URI). The process of object
-registration and of communication with remote objects (compared to local
-objects) is illustrated in :numref:`fig-local-remote-comm`.
 
-Distributed aspects of the API
------------------------------------
+.. _sect-nameserver:
 
-One of the important aspect in distributed model is how the data are
-exchanged between applications running at different locations. The Pyro5
-communication layer allows to exchange data in terms of get and set API
-methods in two ways. The communication layer automatically takes care of
-any object that is passed around through remote method calls. The
-receiving side of a call can receive either a local copy of the remote
-data or the representation of the remote data (Proxy).
+Nameserver
+-----------
 
--  The communication in terms of exchanging local object copies can be
-   less efficient than communication with remote objects directly, and
-   should be used for objects with low memory footprint. One potential
-   advantage is that the receiving side receives the copy of the data,
-   so any modification of the local copy will not affect the source,
-   remote data. Also multiple method invocation on local objects is much
-   more efficient, compared to costly communication with a remote
-   object.
+To find remote objects at run time, the platform uses a **nameserver**, a phone book of Pyro
+objects: it maps logical names (such as ``CVUT.Thermal_demo``) to the exact network location of
+the object (its URI), and stores *metadata tags* with each entry, by which objects can be
+searched (e.g. all model servers of a model). Model servers, execution servers, schedulers and
+the models of running workflows are registered there.
 
--  On the other hand, the data exchange using proxies (references to
-   remote data) does not involves the overhead of creating the object
-   copies, which could be prohibitively large for complex data
-   structures. Also, when references to the remote objects are passed
-   around, the communication channel must be established between
-   receiving side and remote computer owning the actual object, while
-   passing local objects requires only communication between caller and
-   receiver.
-
-Both approaches have their pros and cons and their relative efficiency
-depends on actual problem, the size of underlying data structures,
-frequency of operations on remote data, etc.
-
-Pyro5 will automatically take care of any Pyro5 objects that you pass
-around through remote method calls. If the autoproxying is set to on
-(AUTOPROXY = True by default), Pyro5 will replace objects by a proxy
-automatically, so the receiving side can call methods on it and be sure
-to talk to the remote object instead of to a local copy. There is no
-need to create a proxy object manually, a user just has to register the
-new object with the appropriate daemon. This is a very flexible
-mechanism, however, it does not allow explicit control on the type of
-passed objects (local versus remote).
-
-Typically, one wants to have explicit control whether objects are passed
-as proxies or local copies. The get methods (such as *getProperty*,
-*getField*) should not register the returned object at the Pyro5 daemon.
-When used, the remote receiving side obtains the local copy of the
-object. To obtain the remote proxy, one should use *getFieldURI* API
-method, which calls getField method, registers the object at the server
-daemon and returns its URI. The receiving side then can obtain a proxy
-object from URI. This is illustrated in the following code snippet:
+Every MuPIF installation finds the nameserver of its platform as described in
+:numref:`sect-connect-infrastructure` (``MUPIF_NS``). A nameserver is started with the ``pyro5-ns``
+command of Pyro5 (``pyro5-ns --host <address> --port <port>``); the examples start one of their own
+(``examples/runex.py``, ``examples/runns.py``, or :obj:`mupif.pyroutil.runNameserverBg` in Python).
+In code, :obj:`mupif.pyroutil.connectNameserver` returns a proxy of the nameserver:
 
 .. code-block:: python
 
-   field_uri = Solver.getFieldURI(DataID.FID_Temperature, 0.0)
-   field_proxy = Pyro5.Proxy(uri)
-
-Requirements for distributed computing
--------------------------------------------
-
-To enable the discovery of remote objects a nameserver service is
-required, allowing to keep track of individual objects in network. It is
-also allows to use readable uniform resource identifiers (URI) instead
-of the need to always know the exact object id and its location.
-
-The platform is designed to work on virtually any distributed platform,
-including grid and cloud infrastructure. For the purpose of performing
-simulations within a project, it is assumed that individual simulations
-and therefore the individual simulation packages will be distributed
-over the network, running on dedicated servers provided by individual
-partners, forming grid-like infrastructure.
-
-The MuPIF also supports integration of HPC recources, providing a support for simple integration of models running on HPC hardware.
+   import mupif as mp
+   ns = mp.pyroutil.connectNameserver()   # uses MUPIF_NS
 
 
-Internal platform solution - ModelServer resource allocation
-----------------------------------------------------------------
+Passing data between computers
+-------------------------------
 
-This solution has been developed from a scratch targeting fulfilment of
-minimal requirements only while providing simple setup. The resource
-allocation is controlled by *ModelServer*. Each computational server
-within a platform should run an instance of ModelServer, which provides
-services for allocation of application instances based on user request
-and monitoring services.
+An important aspect of distributed workflows is how data are exchanged between models running at
+different locations. Through the ``get`` and ``set`` methods, the receiving side gets either a
+local copy of the remote data, or a proxy of the remote data:
 
-The *ModelServer* is implemented as python object like any other platform
-components and is part of platform source code. It is necessary to
-create an instance of *ModelServer* on each application server and
-register it on the platform nameserver to make it accessible for clients
-running simulation scenarios. This allows to access *ModelServer*
-services using the same Pyro technology, which makes the resource
-allocation to be part of the the simulation scenario. Typically, the
-simulation scenario script first establishes connection to the platform
-nameserver, which is used to query and create proxies of individual
-*ModelServers*. The individual *ModelServers* are subsequently requested
-to create the individual application instances (using *allocateJob*
-service) and locally represented by corresponding proxy objects.
-Finally, the communication with remote application instances can be
-established using proxies created in the previous step, see :numref:`fig-jobmanager-control-flow`
-illustrating typical work flow in the distributed case.
+-  Exchanging copies is the default for MuPIF data types (they are serialized and sent by value).
+   It is efficient for objects with a small memory footprint. The receiving side gets its own
+   copy, so modifying it does not affect the source, and repeated method calls on a local object
+   are much cheaper than calls to a remote one.
 
-The model server has only limited capability to control allocated
-resources. In the present implementation, the server administrator can
-impose the limit on number of allocated applications. The configuration
-of the jobmanager requires only simple editing of configuration file.
-The individual applications are spawned under new process to enable true
-concurrency of running processes and avoid limitations of Python related
-to concurrent thread processing.
+-  Exchanging proxies (references to remote data) avoids copying, which can be prohibitively
+   expensive for large data structures. However, every method call is then a network call to the
+   computer owning the object, and that computer must be reachable by the receiver.
+
+The relative efficiency depends on the problem: the size of the data, the frequency of operations
+on them, etc. To pass a field as a proxy, the model can register it with its daemon and return its
+URI, as done by :obj:`mupif.Model.getFieldURI`:
+
+.. code-block:: python
+
+   import Pyro5.api
+   uri = model.getFieldURI(mp.DataID.FID_Temperature, 0.*mp.U.s)
+   field = Pyro5.api.Proxy(uri)       # calls on field go to the computer of the model
+
+Files are transferred by :obj:`~mupif.PyroFile`, in chunks.
+
+
+Model servers
+--------------
+
+The resources of a computer are offered to the platform by a **model server**
+(:obj:`mupif.ModelServer`). Each computer offering a model runs a model server, registered in the
+nameserver; it starts instances of its model on request of workflows, each in a separate process
+(to allow true concurrency and to isolate the models), limits the number of instances running at
+once, and cleans up after them. The model is reached by the workflow through a proxy, as any remote
+object; see :numref:`fig-jobmanager-control-flow`.
 
 .. _fig-jobmanager-control-flow:
 .. figure:: img/jobmanager-control-flow.*
 
    Typical control flow with resource allocation using ModelServer.
 
-The status of individual model servers can be monitored with the
-jobManStatus.py script, located in tools subdirectory of the platform
-distribution. This script displays the status of individual jobs
-currently running, including their run time and user information. The
-information displayed is continuously refreshed, see :numref:`fig-jobman-monitor`.
+A model server is a few lines of Python (*examples/04-jobMan-distrib/server.py*):
 
-.. _fig-jobman-monitor:
-.. figure:: img/jobman-monitor.png
+.. code-block:: python
 
-   Screenshot of model server monitoring tool
+   import mupif as mp
+   import application2
 
-The internal jobManager does not provide any user authentication service
-at the moment. The user access is assumed to be controlled externally,
-using ssh authorization. For example, to establish the authorized
-connection to a remote server and platform services (jobManager) using a
-ssh tunnel, a valid user credentials for the server are required. The
-secured, authenticated connection is realized using setting up ssh
-tunnel establishing a secure and trusted connection to a server. The ssh
-connections can be authorized by traditional user/passwords or by
-accepting public ssh keys generated by individual clients and send to
-server administrators. More details are given in a Section on SSH
-tunneling.
+   ns = mp.pyroutil.connectNameserver()
+   mp.ModelServer(
+       ns=ns,
+       appClass=application2.Application2,   # the model class
+       appName='mupif/example04/jobMan',     # name in the nameserver
+       maxJobs=4,                            # at most 4 instances at once
+   ).runServer()
 
-The status of individual computational servers can be monitored online
-using the provided monitoring tool. A simple ping test can be executed,
-verifying the connection to the particular server and/or allocated
-application instance.
+The model is then instantiated and executed upon request; :obj:`~mupif.ModelServer.runServer`
+registers the server in the nameserver and serves requests until the process is stopped. The
+server becomes available at an arbitrary port, which must be reachable from all clients in the VPN.
+Other options (see :obj:`mupif.ModelServer`): ``workDir`` (where the jobs' working directories
+are created), ``includeFiles`` (files copied to each job directory), ``instance`` (see below),
+``launcher`` (how job processes are started). Log messages of each job are kept in its working
+directory and forwarded to the workflow (:numref:`sect-remote-logging`).
 
-Setting up a Model Server
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The model server registers itself with tags: ``type:jobmanager``, its name, ``ModelID:<ID>`` of its
+model, and the ``Accuracy_*``, ``Robustness_*``, ``Runtime_*`` derived from the model's ``Solver``
+metadata. Workflows find model servers by these tags (:numref:`sect-model-placement`).
 
-The skeleton for application server is distributed with the platform and
-is located in *examples/Example04-JobMan-distrib*.
+Several instances
+~~~~~~~~~~~~~~~~~~
 
-The ``sever.py`` script runs the model server itself; it will become available for incoming connection (at an arbitrary port number, which is reachable from all clients in the VPN; see :numref:`sect-platform-installation` for details) and registers itself in the name server. Model will be then instantiated and executed upon request. (the :obj:`~mupif.ModelServer.runServer` is responsible for executing these steps).
+The same model server can run several times, e.g. on several computers, to offer more capacity.
+The first instance registers under its name (``appName``); further instances under
+``<appName>~<instance>``, where the instance ID is given by the ``instance`` argument or the
+environment variable ``MUPIF_MODELSERVER_INSTANCE`` (letters, digits, ``.``, ``_``, ``-``), or
+generated from the host name and process ID. Workflows asking for the model server by name use any
+of its instances. Entries of instances which crashed are removed from the nameserver when another
+instance starts (and by the MuPIF DB scheduler), and a running server restores its registration
+if it disappears. *examples/14-multipleModelServers* runs three model servers of one model.
 
-Model server configuration options are :obj:`documented in the reference manual <mupif.ModelServer>`; of particular importance are the following parameters:
+The model servers of a platform are listed by::
 
-- ``ns``: name server is found via :obj:`mupif.pyroutil.connectNameserver` (the logic of using ``MUPIF_NS`` environemnt variable or configuration file is described in :numref:`sect-nameserver`);
-- ``appClass``: model class;
-- ``appName``: name under which the model will be registered in the name server;
-- :obj:`~mupif.ModelServerBase.maxJobs` limiting the number of concurrent instances running;
+   python -m mupif servers
 
-:numref:`fig-thermo-mech-vpn` shows the distributed model running atop the VPN.
-
-.. _fig-thermo-mech-vpn:
-.. figure:: img/thermo-mech-vpn.*
-
-   *Example16* thermo-mechanical analysis displaying ports in a distributed setup using VPN.
+which prints, for each server, its nameserver entry, the number of jobs (maximum, running,
+total), the running jobs and the status.
 
 
-To start an application server run (*Example04-JobMan-distrib*)::
+.. _sect-model-placement:
 
-   $ python3 server.py
+Placement of models
+--------------------
 
-The command logs on screen and also in the ``server.log`` logfile the individual requests (as configured within ``setup.py``).
+When a workflow is initialized, each of its remote models (given by ``Jobmanager`` and/or
+``ModelID``, see :numref:`sect-workflow-dev`) is allocated on a suitable server
+(:mod:`mupif.modelplacement`):
 
-The status of the all model servers can be shown on-line from any computer by running (provided ``MUPIF_NS`` is set correctly)::
+#. **compatible servers** are found in the nameserver: model servers carrying the ``Jobmanager``
+   name (any instance) or the tag ``ModelID:<id>``, and, for models with ``ModelID``, execution
+   servers;
+#. servers not carrying all tags *required* by the selected execution profile are excluded;
+#. the rest are ranked: servers with a free slot first; model servers before execution servers
+   where the model package is ready, before other execution servers (which must prepare it first);
+   then more *optional* tags of the profile matched; then lower load; ties are broken randomly, so
+   that workflows started at once spread over the servers;
+#. the model is allocated on the first server; if that fails (busy meanwhile, cannot run the
+   model), the next one is tried. If none has a free slot, the allocation fails with
+   :obj:`~mupif.modelserverbase.ModelServerNoResourcesException`.
 
-   $ python3 -m mupif.cli servers
-
-
-.. code-block:: json
-
-   [
-       {
-           "ns": {"name": "CVUT.demo01", "uri": "PYRO:obj_aca860f9d7834f2e8f8c81097f4981e2@172.24.1.1:38605", "metadata": {"type:jobmanager"}},
-           "numJobs": {"max": 4, "curr": 0, "total": 4303},
-           "jobs": [],
-           "status": true,
-           "signature": "Mupif.JobManager.ModelServer"
-       }
-   ]
-
-
-
+The same ranking is used by the MuPIF DB scheduler to decide whether the models of an execution can
+be allocated before starting it.
 
 
 .. _sect-execution-servers:
 
 Execution servers and model packages
-----------------------------------------
+-------------------------------------
 
 A model server (above) serves one model, which must be installed on its host beforehand, by hand.
 An **execution server** (:obj:`mupif.ExecutionServer`) is a generic compute node: it runs **any
@@ -406,3 +355,62 @@ as that account and share the host's network.
 See *examples/15-executionServer* (pixi) and *examples/16-apptainer* (container) for complete
 examples.
 
+
+.. _sect-remote-logging:
+
+Logging of remote models
+-------------------------
+
+Log messages of models running on servers are forwarded to the workflow which uses them, so that
+the user sees the log of the whole distributed computation in one place. A workflow passes the URI
+of a log receiver (:obj:`mupif.pyrolog.PyroLogReceiver`) to the servers; the job processes get it
+in the environment variable ``MUPIF_LOG_PYRO`` and send their log records there, in addition to the
+log file ``_mupif_job.log`` in the job's working directory (jobs log at the ``DEBUG`` level).
+Workflows run by the MuPIF DB scheduler log into the execution record (``Execution.Log_URI``);
+workflows run locally forward the remote logs to their own logger.
+
+
+.. _sect-cli:
+
+Command line tools
+-------------------
+
+``python -m mupif`` (also installed as ``mupif-cli``) inspects a running platform (the nameserver
+is found through ``MUPIF_NS``); the output is JSON:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Command
+     - Output
+   * - ``version``
+     - The installed mupif version (repository, branch, commit).
+   * - ``ns``
+     - The entries of the nameserver with their metadata tags.
+   * - ``servers``
+     - The model servers: jobs (maximum, running, total), running jobs, status.
+   * - ``schedulers``
+     - The MuPIF DB schedulers: their status and statistics of executions.
+   * - ``schedmon``
+     - A live view of the scheduler in the terminal: executions by status, the latest ones, and
+       the tails of the logs of the running ones.
+   * - ``vpn``
+     - The peers of the WireGuard VPN (run on the VPN hub; reads ``wg-json`` through
+       ``sudo``).
+
+Model packages for execution servers are built, published and inspected with
+``python -m mupif.modelpackage build|publish|show`` (:numref:`sect-execution-servers`).
+
+The web monitor of the platform (:numref:`sect-monitor`) shows the same information in a browser.
+
+
+Security of the platform
+-------------------------
+
+Pyro has no authentication of its own: anybody who can reach the nameserver and the servers can use
+them. The security of a MuPIF platform therefore relies on the **VPN** (:numref:`VPN`): all
+services should listen only on the VPN, whose peers are authenticated by their keys, and the traffic
+between them is encrypted. Model servers and execution servers run models under the account they
+run as; run them under dedicated accounts. The REST API of MuPIF DB has accounts of its own
+(:numref:`sect-mupifdb`). The ssh tunnels used by older versions of MuPIF are no longer supported.
