@@ -4,6 +4,7 @@ User manual
 .. toctree::
    
    install.rst
+   demo-infrastructure.rst
    start-model.ipynb
    start-workflow.rst
    api.rst
