@@ -1,8 +1,56 @@
 ChangeLog
 =============
 
+Newest changes first. The changes of the platform are summarized together with the changes of
+this manual.
+
+MuPIF 3 (2023 -- 2026)
+------------------------
+
+Manual (12/2026)
+   Reorganized and updated to the current code: new introduction on the integration of the
+   Digital Twin and the simulation platform, new chapters on the demo infrastructure, Digital
+   Twins and simulations, MuPIF DB and the scheduler; installation, concepts and data API, model
+   and workflow development, distributed computing, VPN and monitoring, HPC and reference
+   chapters updated; the chapter on ssh tunnels and the PDF manuals of version 2.3 removed.
+
+Execution servers (11/2026)
+   :obj:`~mupif.ExecutionServer` runs any model package published to a registry (MuPIF DB) on
+   demand, in the package's own pixi environment or Apptainer container image; model packages
+   (``mupif-model.toml``, ``python -m mupif.modelpackage``), package cache, host capabilities;
+   workflow models given by ``ModelID`` / ``ModelVersion``; examples 15 and 16.
+
+Several model servers and execution profiles (11/2026)
+   Instances of a model server (``<name>~<instance>``), servers found by ``ModelID``, placement
+   of models by execution profiles and load (:mod:`mupif.modelplacement`), removal of stale
+   nameserver entries, expiring allocation tickets, templates of models (``Instantiate``),
+   recursive merging of metadata; example 14.
+
+Logging and monitoring (2024)
+   Logs of remote models forwarded to the workflow also when it runs locally, typed status of
+   model servers and schedulers for the monitor, colored console logs.
+
+Dependencies (2024 -- 2026)
+   pydantic 2 (2024; all metadata are pydantic models), numpy 2 and numpydantic (2024), Python 3.11
+   or newer (2026).
+
+Data types (2023)
+   ``TemporalProperty``, ``String``, ``TemporalField``, ``UniformRectilinearMesh``,
+   ``PiecewiseLinFunction``, XDMF / VTK / HDF5 input and output of fields, ``copyToHeavy``,
+   ``PyroFile.makeFromUrl``; metadata schemas in :mod:`mupif.meta`, documented as JSON schemas.
+
+Renamed classes (2023)
+   ``MupifObject`` → ``Data``, ``MupifObjectBase`` → ``WithMetadata``, ``Dumpable`` →
+   ``BareData``, ``SimpleJobManager`` / ``JobManager`` → ``ModelServer`` /
+   ``ModelServerBase``, ``HeavyDataHandle`` → ``HeavyStruct``; base classes ``Process`` and
+   ``Utility``. The old names of job managers are deprecated aliases. OpenVPN support was removed;
+   WireGuard is the supported VPN (ssh tunnels had been removed in 2021).
+
+MuPIF 2 and older
+-------------------
+
 Version 1.1 (05/2017)
----------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 -  Expanded section on workflow implementation, added subsections on
    workflow templates and workflow as a class. Already describes some
@@ -12,7 +60,7 @@ Version 1.1 (05/2017)
 -  Added acknowledgement to EU Composelector project.
 
 Version 2.0.0 (12/2017)
------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 -  Updated API doc to MuPIF ver. 2.0
 
@@ -38,7 +86,7 @@ Version 2.0.0 (12/2017)
 -  Added section on VPN online monitoring tool
 
 Version 2.2.0 (04/2019)
------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 -  Updated to MuPIF ver 2.2
 
@@ -51,7 +99,7 @@ Version 2.2.0 (04/2019)
 -  Updated Pyro4 to version 4.75
 
 Version 2.3.0 (02/2020)
------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 -  Updated to MuPIF ver 2.3
 
