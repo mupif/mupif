@@ -67,15 +67,15 @@ Digital Twin in detail.
       end
       subgraph SP["Simulation platform"]
          SCH["Scheduler"]
-         WF["Workflow"]
+         WF["Workflow Execution"]
          M1["Model A<br/>(model server)"]
          M2["Model B<br/>(execution server / HPC)"]
       end
-      S1 -- "inputs (EDMPath)" --> SCH
+      S1 -- "inputs (EDMPath)" --> WF
       SCH --> WF
       WF <--> M1
       WF <--> M2
-      SCH -- "outputs → new state" --> S2
+      WF -- "outputs → new state" --> S2
       NS[("Nameserver")] -.- M1
       NS -.- M2
 

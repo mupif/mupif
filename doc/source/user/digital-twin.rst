@@ -57,8 +57,8 @@ same state, representing alternative scenarios.
    :caption: States (nodes) and processes (edges); a process state gives the process parameters.
 
    graph LR
-      S1["EntityState #1"] -- "process (workflow execution)" --> S2["EntityState #2"]
-      P["ProcessState"] --> S2
+      S1["EntityState #1"] -- WE["process (workflow execution)"] --> S2["EntityState #2"]
+      P["ProcessState"] --> WE
       S1 -.- E["Entity"]
       S2 -.- E
 
