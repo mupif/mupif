@@ -1,3 +1,5 @@
+.. _sect-reference:
+
 Reference documentation
 ========================
 
