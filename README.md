@@ -1,4 +1,4 @@
-# MuPIF
+![MuPIF logo](logo/mupif-logo-blue.png)
 
 MuPIF platform is an open-source, modular, and object-oriented simulation platform designed to create complex, distributed, multiphysics simulation workflows. It integrates existing simulation tools to handle various scales and processing chains.
 
