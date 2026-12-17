@@ -95,5 +95,5 @@ REST API
    environment variables ``MUPIFDB_REST_SERVER`` (address of the API) and ``API_CREDENTIALS_FILE``
    (a JSON file with the account).
 Digital Twin
-   The EDM part of the REST API (``/api/EDM/...``) and the DT Visualizer
+   The EDM part of the REST API (``/api/EDM/...``) and DT Explorer
    (:numref:`sect-digital-twin`).

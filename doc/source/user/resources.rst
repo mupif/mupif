@@ -17,8 +17,8 @@ Repositories (GitHub)
    * `demo_infrastructure <https://github.com/mupif/demo_infrastructure>`__: all central services in
      one Docker container (:numref:`sect-demo-infrastructure`)
    * `mupif-monitor <https://github.com/mupif/mupif-monitor>`__: the web monitor of a platform
-   * `DTVisualizer <https://github.com/mupif/DTVisualizer>`__ (formerly EDMVisualizer): browser
-     tools for exploring Digital Twins
+   * `DTExplorer <https://github.com/mupif/DTExplorer>`__ (Digital Twin Explorer, formerly
+     EDMVisualizer): browser tools for exploring Digital Twins
    * `webWE <https://github.com/mupif/webWE>`__: the workflow editor and Model API generator
    * `jupyter-demos <https://github.com/mupif/jupyter-demos>`__: tutorials as Jupyter notebooks
 
