@@ -164,12 +164,14 @@ metadata to map inputs and outputs to the twin. It is independent of the databas
 A list of links must always be indexed (``segments[:].length``, not ``segments.length``), while a
 link to one entity is not; values (also arrays) are addressed as a whole and cannot be indexed. A
 path ends either at an entity or at a value. A path with single indices only addresses one
-item; a path with several indices or a slice addresses a list of items (possibly empty). Filters
-are evaluated on the entity at the end of the path, so they belong to the last index of a path.
+item; a path with several indices, a slice or a filter addresses a list of items (possibly
+empty). A filter is evaluated on each item selected by the index it is written on, so filters may
+be used at any level of a path.
 
 For example, ``BridgeState`` → ``bridge.segments[0].length`` is the length of the first segment
-of the bridge of a given bridge state, and ``bridge.segments[:|length["value"]>10]`` are the
-segments longer than 10 m.
+of the bridge of a given bridge state, ``bridge.segments[:|length["value"]>10]`` are the segments
+longer than 10 m, and ``bridge.segments[:|length["value"]>10].material.youngModulus`` the moduli of
+their materials.
 
 
 Mapping workflow inputs and outputs to the twin
@@ -182,9 +184,11 @@ A workflow is connected to the twin by its metadata (:numref:`sect-workflow-dev`
    (``EDMEntity``) and the database (``DBName``) in which it is stored. Input roots are chosen by
    the user for each execution (in the web interface of MuPIF DB, or through its REST API); output
    roots are created by the execution: ``createFrom: <name>`` clones the input root of that name,
-   ``createNew: {}`` creates a new, empty entity. With ``EDMList: true`` a root is a list of
-   entities instead of one; the inputs and outputs mapped to it are ``mupif.DataList`` objects with
-   one item for each entity.
+   ``createNew: {...}`` creates a new entity with the given attributes (``{}``: an empty one). With
+   ``EDMList: true`` a root is a list of entities instead of one; the inputs and outputs mapped to
+   it are ``mupif.DataList`` objects with one item for each entity (an output root gets one entity
+   for each item of its ``DataList`` output). These keys are validated with the rest of the
+   workflow metadata and described in its schema (:numref:`sect-schemas-doc`).
 ``EDMPath`` (in each input and output)
    The path of the value, starting with the name of a root entity, in dot notation. It addresses
    one value: wildcards (several indices, slices) are not supported here; to map an input or output
