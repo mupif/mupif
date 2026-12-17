@@ -180,13 +180,18 @@ A workflow is connected to the twin by its metadata (:numref:`sect-workflow-dev`
 ``EDMMapping``
    The *root entities* the workflow works with, each with a symbolic ``Name``, its type
    (``EDMEntity``) and the database (``DBName``) in which it is stored. Input roots are chosen by
-   the user when creating an execution; output roots are created by the execution:
-   ``createFrom: <name>`` clones the input root of that name, ``createNew`` creates a new entity.
+   the user for each execution (in the web interface of MuPIF DB, or through its REST API); output
+   roots are created by the execution: ``createFrom: <name>`` clones the input root of that name,
+   ``createNew: {}`` creates a new, empty entity. With ``EDMList: true`` a root is a list of
+   entities instead of one; the inputs and outputs mapped to it are ``mupif.DataList`` objects with
+   one item for each entity.
 ``EDMPath`` (in each input and output)
-   The path of the value, starting with the name of a root entity, in dot notation.
+   The path of the value, starting with the name of a root entity, in dot notation. It addresses
+   one value: wildcards (several indices, slices) are not supported here; to map an input or output
+   to many entities, use an ``EDMList`` root.
 
-From the bridge example of the 2024 paper (shortened): the workflow reads its inputs from the
-state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
+Adapted from the bridge example of the 2024 paper (shortened): the workflow reads its inputs from
+the state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
 
 .. code-block:: json
 
@@ -194,17 +199,17 @@ state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
      "Name": "EDM Thermo Hygro Mechanical Workflow",
      "ID": "EDM_THM_workflow",
      "Inputs": [
-       {"Name": "cs_width", "Type": "mupif.Property", "ValueType": "Vector", "Required": true,
+       {"Name": "cs_width", "Type": "mupif.Property", "ValueType": "Scalar", "Required": true,
         "Type_ID": "mupif.DataID.PID_Width", "Units": "m", "Set_at": "initialization",
-        "EDMPath": "BS_in.bridge.segments[:].crossSection.width"},
+        "EDMPath": "BS_in.bridge.segments[0].crossSection.width"},
        {"Name": "mat_volumetric_weight", "Type": "mupif.Property", "ValueType": "Scalar",
         "Required": true, "Type_ID": "mupif.DataID.PID_Density", "Units": "kg/m3",
         "Set_at": "initialization", "EDMPath": "BS_in.bridge.segments[0].material.volumetricWeight"}
      ],
      "Outputs": [
-       {"Name": "midspan_deflection", "Type": "mupif.Property", "ValueType": "Vector",
+       {"Name": "midspan_deflection", "Type": "mupif.Property", "ValueType": "Scalar",
         "Type_ID": "mupif.DataID.PID_Deflection", "Units": "m",
-        "EDMPath": "BS_out.segmentStates[:].midspanDeflection"}
+        "EDMPath": "BS_out.segmentStates[0].midspanDeflection"}
      ],
      "EDMMapping": [
        {"Name": "BS_in",  "EDMEntity": "BridgeState", "DBName": "dms1"},
@@ -212,23 +217,35 @@ state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
      ]
    }
 
-When such an execution runs, the scheduler of MuPIF DB:
+When such an execution runs, MuPIF DB:
 
-#. reads the IDs of the input root entities, chosen by the user for the execution;
-#. resolves each input by its ``EDMPath`` and passes it to the workflow (``set``) as the MuPIF
-   data type given by ``Type`` (``mupif.Property``, ``mupif.TemporalProperty``,
-   ``mupif.String``, ``mupif.PyroFile``, or a ``mupif.DataList`` of them), with the units given
-   by ``Units``;
+#. checks that every compulsory input (``Required``) has a value in the twin, otherwise the
+   execution fails without starting;
+#. resolves each input by its ``EDMPath``, starting from the input root entity chosen for the
+   execution, and passes it to the workflow (``set``) as the MuPIF data type given by ``Type``. A
+   ``mupif.Property`` keeps the unit of the schema: it is not converted to the ``Units`` of the
+   input;
 #. runs the workflow on the distributed resources;
 #. creates the output roots: a ``createFrom`` root is cloned from its source. The clone is deep
    only where needed: entities on the paths of outputs (which will be modified) are copied, all
    others are linked, so unchanged parts are shared between states;
-#. writes each output (``get``) to its ``EDMPath`` in the new state, and links the new state to the
-   execution record.
+#. writes each output (``get``) to its ``EDMPath`` in the new state, converted to the unit of the
+   schema, and links the new state to the execution record: the new root entities carry the ID of
+   the execution in their metadata (``meta.execution``). If the execution is run again (e.g.
+   restarted after a failure of the scheduler), fresh output roots are created and those of the
+   earlier attempt are marked as orphaned (``meta.orphaned``).
 
-An input state is thus never modified, and every new state records the execution which created
-it. Values can also be given to a workflow directly, without the twin: inputs without ``EDMPath``
-are set by the user in the execution record.
+The type of the attribute in the schema must fit the type of the input or output: scalar,
+vector and tensor properties are numbers with a unit and shape (``dtype: f``), strings ``str``;
+temporal properties, properties with array values and files (``mupif.PyroFile``) are stored as
+``object`` attributes (files and array values as references to stored files). Fields and heavy
+structures are not mapped to the twin; they are stored with the execution. The details are in the
+MuPIF DB documentation.
+
+An input state is thus never modified, as long as the outputs are mapped to created roots (an
+output mapped to an input root is written into the entity chosen by the user), and every new state
+records the execution which created it. Values can also be given to a workflow directly, without
+the twin: inputs without ``EDMPath`` are set by the user in the execution record.
 
 
 Example: life-cycle of a bridge
@@ -270,6 +287,7 @@ states, get the graph of links of an entity. MuPIF DB executions refer to the tw
 their root entities. Other tools can build on this API; examples:
 
 * the **web interface** of MuPIF DB, where the user selects the root entities of an execution;
-* the `EDM Visualizer <https://github.com/mupif/EDMVisualizer>`__, browser tools for exploring
+* the `EDM Visualizer <https://github.com/mupif/EDMVisualizer>`__ (also served by MuPIF DB at
+  ``/edm_visualizer/``), browser tools for exploring
   the entity graph of a twin: how entities are composed, which entities they were derived from,
   which executions produced them and which used them as input.
