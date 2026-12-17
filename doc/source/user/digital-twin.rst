@@ -149,18 +149,27 @@ Data in the twin are addressed by paths in *dot notation*, starting from an enti
 type and ID. The notation is used in the REST API for queries and updates, and in workflow
 metadata to map inputs and outputs to the twin. It is independent of the database used.
 
-* ``.`` accesses an attribute, following links: ``bridge.segments``,
+* ``.`` accesses an attribute, following links: ``bridge.name``,
   ``segments[0].crossSection.area``;
-* ``[...]`` indexes a list of links, with Python syntax: an index ``[0]``, several indices
-  ``[1,0]``, slices ``[2:-2]``, ``[::-1]``, all items ``[:]``; several indices in one path combine
-  the selections (``segments[:].material.youngModulus`` gives the moduli of all segments);
+* ``[...]`` indexes a list of links, with Python syntax: an index ``[0]`` or ``[-1]``, several
+  indices ``[1,0]`` (one index as a list: ``[1,]``), slices ``[2:-2]``, ``[::-1]``, all items
+  ``[:]``; several indices in one path combine the selections
+  (``segments[:].material.youngModulus`` gives the moduli of all segments);
 * an index may be followed by a filter, a Python expression over the attributes of the item,
-  selecting the items for which it is true: ``segments[:|length["value"]>10]`` (in filters, a
+  selecting the items for which it is true: ``segments[:|length["value"]>10]``. In filters, a
   value with units is a dictionary with ``value`` and ``unit``, the value in the unit of the
-  schema).
+  schema; links are followed with ``.`` (``crossSection.area["value"]``), and the metadata are in
+  ``meta`` (``"damaged" in meta.tags``).
+
+A list of links must always be indexed (``segments[:].length``, not ``segments.length``), while a
+link to one entity is not; values (also arrays) are addressed as a whole and cannot be indexed. A
+path ends either at an entity or at a value. A path with single indices only addresses one
+item; a path with several indices or a slice addresses a list of items (possibly empty). Filters
+are evaluated on the entity at the end of the path, so they belong to the last index of a path.
 
 For example, ``BridgeState`` → ``bridge.segments[0].length`` is the length of the first segment
-of the bridge of a given bridge state.
+of the bridge of a given bridge state, and ``bridge.segments[:|length["value"]>10]`` are the
+segments longer than 10 m.
 
 
 Mapping workflow inputs and outputs to the twin
