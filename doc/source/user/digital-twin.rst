@@ -72,16 +72,28 @@ entity:
 
 ``dtype``
    Type of a value: ``f`` (floating point, the default), ``i`` (integer), ``?`` (boolean),
-   ``str``, ``bytes`` (binary data, e.g. a file) or ``object`` (any JSON data).
+   ``str``, ``bytes`` (binary data given as text, e.g. base64) or ``object`` (any JSON data).
 ``unit``
    Physical unit of a numeric value (an `astropy <https://docs.astropy.org/en/stable/units/>`__
-   unit string such as ``"m"``, ``"kN*m"``, ``"kg/m3"``); values are stored with units and
-   converted on writing.
+   unit string such as ``"m"``, ``"kN*m"``, ``"kg/m3"``).
 ``shape``
-   Dimensions of an array value, e.g. ``[3]`` for a vector, ``[-1, 3]`` for any number of
-   3-vectors.
+   Dimensions of an array value (at most 5), e.g. ``[3]`` for a vector, ``[-1, 3]`` for any
+   number of 3-vectors; ``[]`` (the default) is a scalar.
 ``link``
-   The attribute is a link to an entity of the given type; with ``shape: [-1]`` a list of links.
+   The attribute is a link to an entity of the given type, instead of a value; with
+   ``shape: [-1]`` a list of links. Links have no unit.
+``implicit``
+   Constant keys added to the value whenever it is read (not stored), e.g.
+   ``{"DataID": "PID_Length"}``.
+
+Every entity also has the attribute ``meta``, added automatically: a dictionary of metadata such
+as the ID and type of the entity, the execution which created it, or user tags.
+
+Values are written and read as JSON: a number with its unit as ``{"value": 2500, "unit": "mm"}``
+(arrays as nested lists), a string as ``{"value": "C30/37"}``. Values are checked against the
+schema (type, shape, unit) and quantities are converted to the unit of the schema when written,
+so they are always read in that unit (``{"value": 2.5, "unit": "m"}``). Files are stored separately
+and referenced by their ID from an ``object`` attribute.
 
 The schema can be written by hand or generated from an ontology of the use case. MuPIF DB
 creates the database from it (MongoDB is used at present; the design does not depend on it) and
@@ -115,7 +127,7 @@ gives access to it through its REST API. A simplified EDM of a segmental concret
        "bridge":        { "link": "Bridge" },
        "segmentStates": { "link": "SegmentState", "shape": [-1] },
        "age":           { "unit": "day" },
-       "displacement":  { "dtype": "bytes" }
+       "displacement":  { "dtype": "object" }
      },
      "SegmentState": {
        "segment":           { "link": "Segment" },
@@ -124,7 +136,10 @@ gives access to it through its REST API. A simplified EDM of a segmental concret
    }
 
 A complete example schema (beam, cross section, concrete RVE, CT scan, and their states) is
-``mupifDB/api/edm/dms-schema.json`` in the MuPIF DB repository.
+``mupifDB/api/edm/dms-schema.json`` in the MuPIF DB repository. The format of the schema and of
+the values, the REST API and the Python client are described in detail in the chapter *Entity
+Data Model* of the `MuPIF DB documentation
+<https://github.com/mupif/mupifDB/blob/master/doc/source/edm.md>`__.
 
 
 Addressing data: dot notation
