@@ -22,6 +22,39 @@ class Meta_TestCase(unittest.TestCase):
         mp.meta.IOMeta(**ppOk)
         mp.meta.IOMeta(**sOk)
 
+    def test_edm_metadata(self):
+        """
+        The mapping to the Digital Twin (EDMPath of inputs and outputs, EDMMapping of workflows) is
+        declared metadata: validated, documented in the published schema, and visible to the
+        dictionary interface (which sees declared fields only).
+
+        It used to be declared only in a disabled (``if 0:``) JSON schema, so it was neither
+        validated nor documented.
+        """
+        io=dict(Type='mupif.Property',Type_ID='FID_Temperature',Name='T',ValueType='Scalar',Units='K')
+        self.assertIsNone(mp.meta.IOMeta(**io).EDMPath)
+        m=mp.meta.IOMeta(**io,EDMPath='BS_in.bridge.segments[0].length')
+        self.assertEqual((m.EDMPath,m.get('EDMPath',None)),('BS_in.bridge.segments[0].length','BS_in.bridge.segments[0].length'))
+        for bad in ['BS_in','BS_in.','.bridge.length','1BS.length']:
+            with self.assertRaises(pydantic.ValidationError): mp.meta.IOMeta(**io,EDMPath=bad)
+        base=dict(Name='w',ID='w',Description='d')
+        roots=[dict(Name='BS_in',EDMEntity='BridgeState',DBName='dms1'),
+               dict(Name='BS_out',EDMEntity='BridgeState',DBName='dms1',createFrom='BS_in'),
+               dict(Name='new',EDMEntity='Bridge',DBName='dms1',createNew={'name':{'value':'b'}},EDMList=True)]
+        w=mp.meta.WorkflowMeta(**base,EDMMapping=roots)
+        self.assertEqual([r.Name for r in w.EDMMapping],['BS_in','BS_out','new'])
+        self.assertEqual((w.EDMMapping[1].createFrom,w.EDMMapping[2].createNew,w.EDMMapping[2].EDMList,w.EDMMapping[0].EDMList),('BS_in',{'name':{'value':'b'}},True,False))
+        self.assertEqual(w.model_dump()['EDMMapping'][1]['createFrom'],'BS_in')
+        self.assertEqual(mp.meta.WorkflowMeta(**base).EDMMapping,[])
+        for bad in [[dict(Name='a',EDMEntity='T')],                                                      # no DBName
+                    [dict(Name='a',EDMEntity='T',DBName='d'),dict(Name='a',EDMEntity='T',DBName='d')],    # duplicate
+                    [dict(Name='a',EDMEntity='T',DBName='d',createFrom='b')],                             # unknown source
+                    [dict(Name='a',EDMEntity='T',DBName='d',createFrom='a')],                             # itself
+                    [dict(Name='a',EDMEntity='T',DBName='d'),dict(Name='b',EDMEntity='T',DBName='d',createFrom='a',createNew={})]]:
+            with self.assertRaises(pydantic.ValidationError): mp.meta.WorkflowMeta(**base,EDMMapping=bad)
+        props=mp.meta.WorkflowMeta.model_json_schema()['properties']
+        self.assertIn('EDMMapping',props)
+
     def test_mergedDicts_is_recursive(self):
         """Updating one nested field keeps the other fields of the nested dictionary; other values are replaced."""
         a={'Name':'x','Execution':{'ID':'E1','Log_URI':'PYRO:obj_log@host:1','Status':'Instantiated'},'Tags':[1,2]}

@@ -171,6 +171,16 @@ class IOMeta(BaseMeta):
     Units: Optional[str]
     Required: bool = False
     Origin: str=''
+    EDMPath: Optional[str] = Field(None, description='Where the value is in the Digital Twin: the Name of a root entity of the workflow (EDMMapping), a dot and the dot-notation path from it, e.g. "BS_in.bridge.segments[0].length"; MuPIF DB reads an input from it and writes an output to it. None: not mapped to the twin.')
+
+    @pydantic.field_validator('EDMPath')
+    @classmethod
+    def _edmPath_root(cls, v):
+        '''``EDMPath`` must start with the name of a root and a dot, followed by the path from the root.'''
+        if v is None: return v
+        root, dot, rest = v.partition('.')
+        if not root.isidentifier() or not rest: raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root> (e.g. "BS_in.bridge.length").')
+        return v
 
     @pydantic.model_validator(mode='after')
     def _require_valueType_for_some(self):
@@ -273,9 +283,41 @@ class WorkflowConfiguration(BaseMeta):
      Models: List[ModelConfiguration]
 
 
+class EDMMappingMeta(BaseMeta):
+    '''
+    A root entity of the Digital Twin (Entity Data Model) the workflow works with; inputs and outputs
+    refer to it by ``Name``, the first element of their ``EDMPath``. A root with ``createFrom`` or
+    ``createNew`` is an output root, created by each execution; the others are input roots, whose
+    entities the user chooses for each execution. See the chapter "Digital twins and simulations" of
+    the manual.
+    '''
+    Name: str = Field(description='Name of the root, the first element of EDMPath of inputs and outputs.')
+    EDMEntity: str = Field(description='Entity type of the root (a type of the EDM schema).')
+    DBName: str = Field(description='EDM database in which the root entities are stored.')
+    createFrom: Optional[str] = Field(None, description='Output root, created by each execution as a clone of the root of this name (sharing what the outputs do not modify).')
+    createNew: Optional[dict[str, Any]] = Field(None, description='Output root, created by each execution as a new entity with these attributes ({}: an empty entity).')
+    EDMList: bool = Field(False, description='The root is a list of entities; the inputs and outputs mapped to it are mupif.DataList objects, one item for each entity.')
+
+    @pydantic.model_validator(mode='after')
+    def _one_way_to_create(self):
+        if self.createFrom is not None and self.createNew is not None: raise ValueError(f'EDMMapping {self.Name}: createFrom and createNew are exclusive.')
+        return self
+
+
 class WorkflowMeta(ModelWorkflowCommonMeta):
     Models: List[ModelInWorkflowMeta] = []
     ExecutionProfiles: Optional[List[WorkflowConfiguration]] = None
+    EDMMapping: List[EDMMappingMeta] = Field([], description='Root entities of the Digital Twin the workflow works with (see EDMPath of inputs and outputs).')
+
+    @pydantic.model_validator(mode='after')
+    def _edmMapping_names(self):
+        '''Root names are unique, and ``createFrom`` names another root.'''
+        names = [m.Name for m in self.EDMMapping]
+        if (dup := {n for n in names if names.count(n) > 1}): raise ValueError(f'EDMMapping: duplicate root names {", ".join(sorted(dup))}.')
+        for m in self.EDMMapping:
+            if m.createFrom is not None and (m.createFrom not in names or m.createFrom == m.Name):
+                raise ValueError(f'EDMMapping {m.Name}: createFrom must name another root (not "{m.createFrom}").')
+        return self
 
 
 
