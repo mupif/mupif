@@ -291,7 +291,8 @@ states, get the graph of links of an entity. MuPIF DB executions refer to the tw
 their root entities. Other tools can build on this API; examples:
 
 * the **web interface** of MuPIF DB, where the user selects the root entities of an execution;
-* the `EDM Visualizer <https://github.com/mupif/EDMVisualizer>`__ (also served by MuPIF DB at
-  ``/edm_visualizer/``), browser tools for exploring
-  the entity graph of a twin: how entities are composed, which entities they were derived from,
-  which executions produced them and which used them as input.
+* the `DT Visualizer <https://github.com/mupif/DTVisualizer>`__ (formerly EDM Visualizer; also
+  served by MuPIF DB at ``/edm_visualizer/``), browser tools for exploring the entity graph of a
+  twin: how entities are composed, which entities they were derived from, which executions
+  produced them and which used them as input. Its DT Explorer expands the graph step by step and
+  shows the metadata and data of each entity and execution.
