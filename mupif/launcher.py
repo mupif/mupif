@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,31 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 log = logging.getLogger(__name__)
+
+#: variables of the server's environment which a job with an isolated environment gets (see
+#: :class:`Launcher`, *isolateEnv*); a name ending with ``*`` stands for all names starting with the rest
+JOB_ENV_ALLOW = ('PATH', 'HOME', 'LANG', 'LC_*', 'TMPDIR', 'TZ', 'USER', 'LOGNAME', 'MUPIF_*')
+#: what pixi gets besides, when it installs an environment (:meth:`PixiLauncher.prepare`): network access
+#: (proxies, certificates) and its own configuration
+PIXI_ENV_ALLOW = JOB_ENV_ALLOW + ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+                                  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PIXI_*', 'RATTLER_*', 'XDG_*')
+
+
+def filterEnv(env: Mapping[str, str], allow: Sequence[str]) -> dict[str, str]:
+    """
+    Return the variables of *env* named in *allow*, and in ``MUPIF_JOB_ENV_PASS`` of *env*.
+
+    ``MUPIF_JOB_ENV_PASS`` lists further names (separated by commas or spaces; ``*`` at the end of a name as in
+    *allow*), for what a site's jobs need besides (e.g. a scheduler's variables).
+
+    :param env: the environment, e.g. the server's
+    :param allow: names, or prefixes ending with ``*``
+    :return: a new dictionary
+    """
+    names = list(allow) + [n for n in re.split(r'[\s,]+', env.get('MUPIF_JOB_ENV_PASS', '')) if n]
+    exact = {n for n in names if not n.endswith('*')}
+    prefixes = tuple(n[:-1] for n in names if n.endswith('*'))
+    return {k: v for k, v in env.items() if k in exact or (prefixes and k.startswith(prefixes))}
 
 
 class Launcher:
@@ -72,13 +98,18 @@ class Launcher:
 
     :param extraEnv: environment variables set for the job (they override inherited ones)
     :param extraPath: directories prepended to ``PATH`` of the job, in this order
+    :param isolateEnv: the job inherits only the variables of :data:`JOB_ENV_ALLOW` (and those listed in
+                       ``MUPIF_JOB_ENV_PASS``) from the server, not its whole environment (which may hold an
+                       SSH agent socket, tokens, credentials). Used for model packages run by execution
+                       servers; a model server running its own model passes everything by default.
     """
     #: short name of the launcher, for logs
     name = 'base'
 
-    def __init__(self, *, extraEnv: Optional[Mapping[str, str]] = None, extraPath: Optional[Sequence[str]] = None):
+    def __init__(self, *, extraEnv: Optional[Mapping[str, str]] = None, extraPath: Optional[Sequence[str]] = None, isolateEnv: bool = False):
         self.extraEnv = dict(extraEnv or {})
         self.extraPath = list(extraPath or [])
+        self.isolateEnv = isolateEnv
 
     def prepare(self) -> None:
         """
@@ -114,7 +145,14 @@ class Launcher:
                      ``MUPIF_*`` variables (logging: ``MUPIF_LOG_*``) set by the model server
         :return: a new dictionary; *base* is not changed
         """
-        env = dict(base)
+        return self._withExtra(self._inherited(base))
+
+    def _inherited(self, base: Mapping[str, str]) -> dict[str, str]:
+        """Return what the job inherits of *base*: everything, or the allowed variables if :attr:`isolateEnv`."""
+        return filterEnv(base, JOB_ENV_ALLOW) if self.isolateEnv else dict(base)
+
+    def _withExtra(self, env: dict[str, str]) -> dict[str, str]:
+        """Apply :attr:`extraEnv` and :attr:`extraPath` to *env* (changed in place) and return it."""
         env.update(self.extraEnv)
         if self.extraPath:
             env['PATH'] = os.pathsep.join(self.extraPath + ([env['PATH']] if env.get('PATH') else []))
@@ -178,11 +216,13 @@ class PixiLauncher(Launcher):
     :param installTimeout: seconds ``pixi install`` may take
     :param extraEnv: see :class:`Launcher` (host capabilities)
     :param extraPath: see :class:`Launcher` (host capabilities)
+    :param isolateEnv: see :class:`Launcher`; on by default (the environment is a model package's). ``pixi
+                       install`` gets the same variables, and those of :data:`PIXI_ENV_ALLOW`.
     """
     name = 'pixi'
 
-    def __init__(self, packageDir, *, environment: str = 'default', pixi: Optional[str] = None, installTimeout: float = 3600., **kw):
-        super().__init__(**kw)
+    def __init__(self, packageDir, *, environment: str = 'default', pixi: Optional[str] = None, installTimeout: float = 3600., isolateEnv: bool = True, **kw):
+        super().__init__(isolateEnv=isolateEnv, **kw)
         self.packageDir = Path(packageDir)
         self.environment = environment
         self.pixi = pixi or self.findPixi()
@@ -213,8 +253,9 @@ class PixiLauncher(Launcher):
             raise RuntimeError('pixi not found (set PIXI_EXE, or put pixi into PATH)')
         cmd = [self.pixi, *args, '--manifest-path', str(self._manifest())]
         log.debug(f'Running {cmd}')
-        # pixi must not see the server's Python setup either
-        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+        # pixi must not see the server's Python setup either; nor, isolated, the server's other variables
+        env = filterEnv(os.environ, PIXI_ENV_ALLOW) if self.isolateEnv else dict(os.environ)
+        env = {k: v for k, v in env.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
         res = subprocess.run(cmd, cwd=self.packageDir, env=env, capture_output=True, text=True, timeout=timeout)
         if res.returncode != 0:
             raise RuntimeError(f'{" ".join(cmd[:2])} failed with exit status {res.returncode}:\n{res.stderr[-4000:]}')
@@ -253,11 +294,11 @@ class PixiLauncher(Launcher):
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
         if self.activation is None:
             raise RuntimeError('PixiLauncher.prepare() must be called first')
-        env = {k: v for k, v in base.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+        env = {k: v for k, v in self._inherited(base).items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
         env.update(self.activation)
         env['PYTHONPATH'] = str(self.packageDir)
         # host capabilities last, so that they are not overridden by the activation
-        return super().env(env)
+        return self._withExtra(env)
 
 
 class ApptainerLauncher(Launcher):

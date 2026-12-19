@@ -34,7 +34,7 @@ class PkgModel(testApp):
     def where(self):
         return {'file': __file__, 'pythonpath': os.environ.get('PYTHONPATH', ''),
                 'activated': os.environ.get('FAKE_PIXI_ACTIVATED'), 'lic': os.environ.get('LIC'),
-                'path': os.environ.get('PATH', ''), 'sif': os.environ.get('FAKE_APPTAINER_SIF')}
+                'path': os.environ.get('PATH', ''), 'sif': os.environ.get('FAKE_APPTAINER_SIF'), 'secret': os.environ.get('SERVER_SECRET')}
 '''
 
 
@@ -256,6 +256,19 @@ def test_over_pyro_and_tags(env, server):
     tags = mp.pyroutil.executionServerTags(server)
     assert {'type:executionserver', server.getName(), 'runtime:pixi', 'runtime:python', 'runtime:apptainer', 'host:solverX', 'mupif:tickets-v2'} <= tags
     assert 'type:jobmanager' not in tags
+
+
+@pytest.mark.parametrize('modelID', ['pkg-python', 'pkg-pixi', 'pkg-lic'])
+def test_job_does_not_get_server_secrets(env, server, monkeypatch, modelID):
+    """A package's job gets an allowlisted environment: not the server's other variables; the declared host capabilities' ones yes."""
+    monkeypatch.setenv('SERVER_SECRET', 'token')
+    jobID, model = run(server, modelID)
+    try:
+        where = model.where()
+        assert where['secret'] is None
+        assert (where['lic'] == '27000@lic') == (modelID == 'pkg-lic')
+    finally:
+        server.terminateJob(jobID)
 
 
 class CountingRegistry:

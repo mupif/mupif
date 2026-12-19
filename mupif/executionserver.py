@@ -70,6 +70,9 @@ not know them never ask them for a job without a model ID.
 **Security**: a client can only name a model ID; the code run is always a package of the registry,
 verified by its digest. Who may publish to the registry is therefore who may run code on execution
 servers (in mupifDB: administrators). Pyro has no authentication: the VPN is the boundary.
+Jobs of packages (runtimes ``pixi`` and ``python``) do not inherit the server's environment, only the
+variables of :data:`mupif.launcher.JOB_ENV_ALLOW`, those listed in ``MUPIF_JOB_ENV_PASS``, and those of
+the host capabilities they require (``apptainer`` jobs run with ``--cleanenv``).
 """
 
 from __future__ import annotations
@@ -317,7 +320,8 @@ class ExecutionServer(ModelServer):
                 launcher = ApptainerLauncher(packageDir, image=rt.Image, imageDigest=rt.ImageDigest, gpu=rt.Gpu, python=rt.Python,
                                              binds=binds, apptainer=self.apptainer, extraEnv=extraEnv, extraPath=extraPath)
             elif manifest.Runtime.Type == 'python':
-                launcher = LocalPythonLauncher(pythonPath=[str(packageDir)], extraEnv=extraEnv, extraPath=extraPath)
+                # the job needs the server's interpreter, not its secrets (see Launcher, isolateEnv)
+                launcher = LocalPythonLauncher(pythonPath=[str(packageDir)], extraEnv=extraEnv, extraPath=extraPath, isolateEnv=True)
             else:  # excluded by _checkRunnable
                 raise modelserverbase.ModelServerCannotRunException(f'Unsupported runtime {manifest.Runtime.Type!r}')
             self._launchers[ref.digest] = launcher

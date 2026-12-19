@@ -234,3 +234,42 @@ def test_apptainer_job_runs(tmp_path, pkg, fakeApptainer):
     out = subprocess.run(la.command(['-c', code], workDir=str(tmp_path)), env=la.env(dict(os.environ, SECRET='s', MUPIF_LOG_LEVEL='INFO')),
                          capture_output=True, text=True)
     assert out.stdout.split() == [str(pkg), 'x', 'None', 'INFO'], out.stderr
+
+
+# --- isolated job environments
+
+SERVER_ENV = {'PATH': '/usr/bin', 'HOME': '/home/u', 'LANG': 'C.UTF-8', 'LC_ALL': 'C', 'TMPDIR': '/tmp/x', 'MUPIF_LOG_PYRO': 'PYRO:log@h:1',
+              'SECRET': 'x', 'SSH_AUTH_SOCK': '/run/agent', 'AWS_SECRET_ACCESS_KEY': 'k', 'HTTPS_PROXY': 'http://user:pw@proxy:3128',
+              'SLURM_JOB_ID': '7', 'OMP_NUM_THREADS': '4', 'PYTHONPATH': '/server/site'}
+
+
+def test_isolated_env_keeps_only_allowed_variables():
+    from mupif.launcher import filterEnv, JOB_ENV_ALLOW
+    env = Launcher(isolateEnv=True, extraEnv={'LM_LICENSE_FILE': '27000@lic'}, extraPath=['/opt/a/bin']).env(SERVER_ENV)
+    assert env == {'PATH': '/opt/a/bin' + os.pathsep + '/usr/bin', 'HOME': '/home/u', 'LANG': 'C.UTF-8', 'LC_ALL': 'C', 'TMPDIR': '/tmp/x',
+                   'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'LM_LICENSE_FILE': '27000@lic'}
+    # not isolated (a model server's own model): everything, as before
+    assert Launcher().env(SERVER_ENV) == SERVER_ENV
+    # more names, from the server's MUPIF_JOB_ENV_PASS
+    passed = filterEnv(dict(SERVER_ENV, MUPIF_JOB_ENV_PASS='SLURM_*, OMP_NUM_THREADS'), JOB_ENV_ALLOW)
+    assert passed['SLURM_JOB_ID'] == '7' and passed['OMP_NUM_THREADS'] == '4' and 'SECRET' not in passed
+
+
+@needsPosixFake
+def test_pixi_isolated_by_default(tmp_path, pkg, monkeypatch):
+    seen = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kw: (seen.append(kw['env']), run(cmd, **kw))[1])
+    for k, v in SERVER_ENV.items():
+        if k not in ('PATH', 'HOME', 'TMPDIR'):
+            monkeypatch.setenv(k, v)
+    la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path), extraEnv={'LIC': 'x'})
+    la.prepare()
+    # pixi install: the allowed variables and network access, nothing else
+    for env in seen:
+        assert 'SECRET' not in env and 'SSH_AUTH_SOCK' not in env and 'PYTHONPATH' not in env
+        assert env['HTTPS_PROXY'] == SERVER_ENV['HTTPS_PROXY']
+    env = la.env(SERVER_ENV)
+    assert not {'SECRET', 'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY', 'HTTPS_PROXY', 'SLURM_JOB_ID'} & set(env)
+    assert env['LIC'] == 'x' and env['MUPIF_LOG_PYRO'] == 'PYRO:log@h:1' and env['PYTHONPATH'] == str(pkg)
+    assert 'SECRET' in PixiLauncher(pkg, pixi=la.pixi, isolateEnv=False)._inherited(SERVER_ENV)
