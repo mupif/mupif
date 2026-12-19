@@ -58,6 +58,14 @@ class SlowStartModel(mp.Model):
         # slow in the job process, which the server tells by the environment of the spawned job
         if os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appSlow'): time.sleep(5)
 
+@Pyro5.api.expose
+class SlowJobModel(mp.Model):
+    'A model whose job takes 3 s to start (allocateJob waits that long); quick in the model server itself.'
+    def __init__(self,metadata=None):
+        super().__init__()
+        import time, os
+        if os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appThreaded'): time.sleep(3)
+
 # find free port so that previously hung test does not block us
 def availablePort(p0,p1,host='127.0.0.1'):
     import socket
@@ -298,6 +306,41 @@ class ModelServer_TestCase(unittest.TestCase):
         # read and removed by the job
         self.assertFalse(os.path.exists(os.path.join(self.jobMan.getJobWorkDir(jobId),'_mupif_job_args.json')))
         self.jobMan.terminateJob(jobId)
+
+    def test_threadedServer(self):
+        'A model server run by runModelServer answers other requests while allocateJob waits for a job to start.'
+        import threading, unittest.mock
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appThreaded',workDir=cls.tmp,appClass=SlowJobModel,maxJobs=1)
+        # SlowJobModel has no Solver metadata, which modelServerTags needs
+        with unittest.mock.patch.object(mp.pyroutil,'modelServerTags',lambda jobman:{'type:jobmanager','appThreaded'}):
+            uri=mp.pyroutil.runModelServer(ns=cls.ns,jobman=srv)
+        try:
+            res={}
+            th=threading.Thread(target=lambda: res.setdefault('job',Pyro5.api.Proxy(uri).allocateJob('user')))
+            th.start()
+            time.sleep(0.5)
+            t0=time.time()
+            self.assertEqual(Pyro5.api.Proxy(uri).getApplicationSignature(),'Mupif.JobManager.ModelServer')
+            self.assertLess(time.time()-t0,1)
+            self.assertTrue(th.is_alive()) # still allocating
+            th.join(20)
+            srv.terminateJob(res['job'][1])
+        finally:
+            srv.terminate(force=True)
+
+    def test_serverDaemonType(self):
+        'Model servers get threaded daemons unless MUPIF_PYRO_SERVERTYPE says otherwise; the global Pyro setting is kept.'
+        import unittest.mock
+        for env,expected in (({},'thread'),({'MUPIF_PYRO_SERVERTYPE':'multiplex'},'multiplex')):
+            with unittest.mock.patch.dict(os.environ,env):
+                d=mp.pyroutil.getDaemon(exclusive=True,serverType=mp.pyroutil.serverDaemonType())
+                try:
+                    self.assertEqual(type(d.transportServer).__name__,{'thread':'SocketServer_Threadpool','multiplex':'SocketServer_Multiplex'}[expected])
+                finally: d.shutdown()
+        self.assertEqual(Pyro5.config.SERVERTYPE,'multiplex')
+        with unittest.mock.patch.dict(os.environ,{'MUPIF_PYRO_SERVERTYPE':'forked'}):
+            with self.assertRaises(ValueError): mp.pyroutil.serverDaemonType()
 
     def test_timeout(self):
         cls=self.__class__

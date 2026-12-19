@@ -260,7 +260,54 @@ def _daemonRunning(daemon: Pyro5.api.Daemon, thread: threading.Thread) -> bool:
     return thread.is_alive() and daemon.transportServer is not None
 
 
-def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemon:
+#: Pyro server types (``Pyro5.config.SERVERTYPE``)
+SERVER_TYPES = ('thread', 'multiplex')
+#: guards the temporary change of ``Pyro5.config.SERVERTYPE`` in :func:`_newDaemon`
+_serverTypeLock = threading.Lock()
+
+
+def serverDaemonType() -> str:
+    """
+    Return the Pyro server type of the daemons of model and execution servers: ``MUPIF_PYRO_SERVERTYPE``, default
+    ``thread``.
+
+    A *thread* server handles each connection in its own thread, so one slow request (``allocateJob`` waiting for
+    a job to start, or for a model package to be installed) does not hold up the others; a *multiplex* server
+    handles one request at a time. Models (jobs) keep the type of ``Pyro5.config.SERVERTYPE`` (``multiplex``):
+    model code need not be thread-safe.
+
+    :rtype: str
+    :raises ValueError: an unknown type in ``MUPIF_PYRO_SERVERTYPE``
+    """
+    t = os.environ.get('MUPIF_PYRO_SERVERTYPE', 'thread')
+    if t not in SERVER_TYPES:
+        raise ValueError(f'MUPIF_PYRO_SERVERTYPE must be one of {SERVER_TYPES} (not {t!r})')
+    return t
+
+
+def _newDaemon(host, serverType=None) -> Pyro5.api.Daemon:
+    """
+    Return a new daemon listening on *host*, of the Pyro server type *serverType*.
+
+    Pyro takes the type from ``Pyro5.config.SERVERTYPE`` when the daemon is created: it is set for that moment
+    only (under a lock), the global setting is kept.
+
+    :param str host: local address
+    :param str serverType: ``thread`` or ``multiplex``; None: ``Pyro5.config.SERVERTYPE``
+    """
+    if serverType is None or serverType == Pyro5.config.SERVERTYPE:
+        return Pyro5.api.Daemon(host=host)
+    if serverType not in SERVER_TYPES:
+        raise ValueError(f'Pyro server type must be one of {SERVER_TYPES} (not {serverType!r})')
+    with _serverTypeLock:
+        previous, Pyro5.config.SERVERTYPE = Pyro5.config.SERVERTYPE, serverType
+        try:
+            return Pyro5.api.Daemon(host=host)
+        finally:
+            Pyro5.config.SERVERTYPE = previous
+
+
+def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False, serverType=None) -> Pyro5.api.Daemon:
     """
     Return a daemon running its request loop in a thread, listening on the local address from which
     *proxy* (normally the nameserver) is reached.
@@ -283,6 +330,8 @@ def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemo
 
     :param proxy: a proxy of a remote object reachable from this process (or None: loopback)
     :param exclusive: return a new daemon owned by the caller
+    :param serverType: Pyro server type of an exclusive daemon (``thread``, ``multiplex``; None:
+                       ``Pyro5.config.SERVERTYPE``); the shared daemon is always of ``Pyro5.config.SERVERTYPE``
     """
     if proxy is not None:
         proxy._pyroBind()
@@ -290,7 +339,7 @@ def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemo
     else:
         host = '127.0.0.1'
     if exclusive:
-        d = Pyro5.api.Daemon(host=host)
+        d = _newDaemon(host, serverType)
         threading.Thread(target=d.requestLoop, daemon=False, name=f'pyro-daemon-exclusive:{d.locationStr}').start()
         log.debug(f'started new exclusive daemon for {host}: {d.locationStr} [pid={os.getpid()}]')
         return d
@@ -508,7 +557,7 @@ def watchRegistration(nsUri, name: str, uri, metadata, stop: threading.Event, in
             log.debug(f'Checking the registration of {name} failed (nameserver unreachable?): {e}')
 
 
-def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, metadata=None, watchInterval: float = 0, fallbackName: Optional[str] = None):
+def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, metadata=None, watchInterval: float = 0, fallbackName: Optional[str] = None, serverType: Optional[str] = None):
     """
     Runs a simple application server
 
@@ -523,6 +572,8 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
         *fallbackName* instead (unconditionally). Used by :func:`runModelServer` so that two instances
         of a model server started at the same moment, which both found the base name free, do not
         both register under it (the second would silently replace the first).
+    :param serverType: Pyro server type of the daemon created when *daemon* is not given (see
+        :func:`serverDaemonType`); None: ``Pyro5.config.SERVERTYPE``
 
     :raises Exception: if can not run Pyro5 daemon
     :returns: URI
@@ -536,7 +587,7 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
     exclusiveDaemon = False
     if not daemon:
         # in server, daemon thread should keep the process alive
-        daemon = getDaemon(proxy=ns, exclusive=True)
+        daemon = getDaemon(proxy=ns, exclusive=True, serverType=serverType)
         # we can assume new daemon thread may be renamed to the app
         threading.current_thread().name = appName
         exclusiveDaemon = True
@@ -730,8 +781,10 @@ def runModelServer(*, ns, jobman):
     # moment may have registered it since (e.g. several servers launched together by a script; seen
     # on Windows CI): take the base name only if it is still free, else fall back to an instance name
     fallbackName = _hostPidInstanceName(name) if name == jobman.getName() else None
+    # threaded (see serverDaemonType): allocateJob waits for the job to start, other requests are served meanwhile
     return runServer(ns=ns, appName=name, app=jobman, metadata=modelServerTags(jobman),
-                     watchInterval=getattr(jobman, 'registrationCheckInterval', 30.), fallbackName=fallbackName)
+                     watchInterval=getattr(jobman, 'registrationCheckInterval', 30.), fallbackName=fallbackName,
+                     serverType=serverDaemonType())
 
 
 def removeStaleModelServers(ns, baseName: str, aliveTimeout: float = 5., typeTag: str = _NS_METADATA.jobmanager) -> list[str]:
@@ -783,7 +836,8 @@ def runExecutionServer(*, ns, server):
     # tags change while the server runs (models becoming ready): the registration watch re-registers
     # with the current ones
     return runServer(ns=ns, appName=name, app=server, metadata=lambda: executionServerTags(server),
-                     watchInterval=getattr(server, 'registrationCheckInterval', 30.), fallbackName=fallbackName)
+                     watchInterval=getattr(server, 'registrationCheckInterval', 30.), fallbackName=fallbackName,
+                     serverType=serverDaemonType())
 
 
 def executionServerTags(server) -> set[str]:
