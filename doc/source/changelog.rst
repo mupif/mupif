@@ -7,6 +7,19 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Smaller remote surface (12/2026)
+   Model and execution servers expose a list of methods only (:class:`~mupif.ModelServerBase`):
+   ``terminate``, ``registerPyro``, ``getJobWorkDir`` ... are no longer callable remotely.
+   ``terminateJob`` acts only on the server's active jobs; job files (``uploadFile``,
+   ``getPyroFile``, ``getLogFile``, which now work) stay in the job directory. Execution servers
+   validate model IDs, versions and tickets before getting a package, and jobs of packages get an
+   allowlisted environment (``MUPIF_JOB_ENV_PASS`` adds names). Received heavy data keep neither
+   the sender's path nor its mode. Limits: ``MUPIF_MAX_MESSAGE`` for Pyro messages, also once
+   decompressed (default 1 GiB), ``MUPIF_MAX_TRANSFER`` for files (default 10 GiB). Job arguments
+   go in a private file, not on the command line; a job's environment needs this mupif version.
+   ``hpc_tool``/``pbs_tool`` run no shell strings and raise ``HPCJobError`` for jobs that end
+   without completing; ``OperatorEMailInteraction`` verifies certificates.
+
 Received data never run code (12/2026)
    Nothing received from another process or read from a file is unpickled any more, and no module
    is imported because data name it (:ref:`sect-received-data`): objects are rebuilt only for
