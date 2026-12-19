@@ -258,6 +258,18 @@ def test_over_pyro_and_tags(env, server):
     assert 'type:jobmanager' not in tags
 
 
+def test_remote_methods(server):
+    """Over Pyro, an execution server has the methods of a model server plus its own; not those of the hosting process."""
+    from mupif.tests.test_modelserver import ModelServer_TestCase
+    remote = Pyro5.api.Proxy(server.pyroURI)
+    remote._pyroBind()
+    assert remote._pyroMethods == ModelServer_TestCase.remoteMethods | {'getCapabilities', 'getJobPackage', 'readyModels'}
+    for name in ('registerPyro', 'terminate', 'runServer', 'startPrefetch', 'getJobWorkDir'):
+        with pytest.raises(AttributeError):
+            getattr(remote, name)()
+    assert server.acceptingJobs
+
+
 REGISTRATION_SCRIPT = r'''
 import sys, json
 import Pyro5.api

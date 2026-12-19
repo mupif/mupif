@@ -27,6 +27,7 @@ import subprocess
 import multiprocessing
 import time as timeTime
 import Pyro5
+import Pyro5.api
 import Pyro5.errors
 import logging
 import sys
@@ -77,12 +78,17 @@ def resolveEntrypoint(entrypoint: str) -> type:
     return obj
 
 
-@Pyro5.api.expose
 class ModelServer (modelserverbase.ModelServerBase):
     """
     Simple job manager 2. 
     This implementation avoids the problem of GIL lock by running applicaton 
     server under new process with its own daemon.
+
+    Only the methods marked with ``@Pyro5.api.expose`` can be called remotely (see
+    :class:`~mupif.modelserverbase.ModelServerBase`). :meth:`terminate` is not among them: Pyro does
+    not tell a remote call from a local one, so a remote ``terminate(force=True)`` could not be
+    refused; the server is stopped by its own process (a signal, see
+    :func:`mupif.pyroutil.runJobManagerServer`).
     """
     from dataclasses import dataclass
 
@@ -275,11 +281,13 @@ class ModelServer (modelserverbase.ModelServerBase):
             time.sleep(1)
             self._updateActiveJobs()
 
+    @Pyro5.api.expose
     def getNumberOfFreeJobs(self):
         """Return the number of jobs which can be allocated now: free slots minus valid pre-allocation tickets."""
         with self.lock:
             return self.maxJobs - len(self.activeJobs) - self.__getNumberOfActiveTickets()
 
+    @Pyro5.api.expose
     def preAllocate(self, requirements=None):
         """
             Allows to pre-allocate(reserve) the resource. 
@@ -306,7 +314,8 @@ class ModelServer (modelserverbase.ModelServerBase):
                 self.tickets[ticket] = time.monotonic()
                 return ticket
 
-    def allocateJob(self, user, *, remoteLogUri=None, ticket=None): 
+    @Pyro5.api.expose
+    def allocateJob(self, user, *, remoteLogUri=None, ticket=None):
         """
         Allocates a new job.
 
@@ -484,6 +493,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         except Exception:
             log.exception(f'Could not remove {jobID} from the nameserver')
 
+    @Pyro5.api.expose
     def terminateJob(self, jobID):
         """
         Terminates the given job, frees the associated recources.
@@ -565,6 +575,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         else:
             log.warning('Not terminating daemon since none assigned.')
 
+    @Pyro5.api.expose
     def getApplicationSignature(self):
         """
         See :func:`ModelServer.getApplicationSignature`
@@ -572,18 +583,22 @@ class ModelServer (modelserverbase.ModelServerBase):
         return 'Mupif.JobManager.ModelServer'
 
 
+    @Pyro5.api.expose
     def getStatus(self) -> List[ModelServerStatus.JobStatus]:
         self._updateActiveJobs()
         tnow = timeTime.time()
         with self.lock:
             return [ModelServerStatus.JobStatus(key=key,running=tnow-job.starttime,user=job.user,uri=job.uri,remoteLogUri=job.remoteLogUri) for key,job in self.activeJobs.items()]
 
+    @Pyro5.api.expose
     def getStatusExtended(self) -> ModelServerStatus:
         return ModelServerStatus(currJobs=self.getStatus(), totalJobs=self.jobCounter, maxJobs=self.maxJobs)
 
+    @Pyro5.api.expose
     def getModelMetadata(self):
         return self.modelMetadata
 
+    @Pyro5.api.expose
     def uploadFile(self, jobID, filename, pyroFile):
         """
         See :func:`JobManager.uploadFile`
@@ -591,12 +606,14 @@ class ModelServer (modelserverbase.ModelServerBase):
         targetFileName = self.jobManWorkDir+os.path.sep+jobID+os.path.sep+filename
         PyroFile.copy(targetFileName, pyroFile)
 
+    @Pyro5.api.expose
     def getLogFile(self, jobID):
         pf = PyroFile(filename=self.doneJobs[jobID].jobLogName, mode='rb', bufSize=2**20)
         self.pyroDaemon.register(pf)
         return pf
         # return self.getPyroFile(self.doneJobs[jobID].jobLogName)
 
+    @Pyro5.api.expose
     def getPyroFile(self, jobID, filename, mode="r", buffSize=2**20):
         """
         See :func:`JobManager.getPyroFile`

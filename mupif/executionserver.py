@@ -112,7 +112,6 @@ class HostCapability(pydantic.BaseModel):
         return list(self.Bind or self.Path)
 
 
-@Pyro5.api.expose
 class ExecutionServer(ModelServer):
     """
     A model server running any model package of a registry on demand (see the module documentation).
@@ -198,6 +197,7 @@ class ExecutionServer(ModelServer):
         self.startPrefetch()
         return uri
 
+    @Pyro5.api.expose
     def readyModels(self) -> list[str]:
         """Return the ready packages, ``<ID>@<Version>``, sorted (advertised as nameserver tags)."""
         with self._readyLock:
@@ -264,9 +264,11 @@ class ExecutionServer(ModelServer):
         th.start()
         return th
 
+    @Pyro5.api.expose
     def getApplicationSignature(self):
         return 'Mupif.ExecutionServer'
 
+    @Pyro5.api.expose
     def getCapabilities(self) -> dict:
         """
         Return what the server offers: runtimes and host capabilities (name -> version).
@@ -327,6 +329,7 @@ class ExecutionServer(ModelServer):
         self._markReady(ref)
         return packageDir
 
+    @Pyro5.api.expose
     def allocateJob(self, user, *, remoteLogUri=None, ticket=None, modelID: Optional[str] = None, modelVersion: Optional[str] = None):
         """
         Allocate a job running the model *modelID* (see the module documentation).
@@ -360,6 +363,7 @@ class ExecutionServer(ModelServer):
         self._prune()
         return ret
 
+    @Pyro5.api.expose
     def getJobPackage(self, jobID: str) -> Optional[dict]:
         """
         Return the package a job runs: ``{ID, Version, Digest}``; None for an unknown job.

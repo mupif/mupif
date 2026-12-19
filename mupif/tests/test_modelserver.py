@@ -213,6 +213,32 @@ class ModelServer_TestCase(unittest.TestCase):
         self.assertTrue('THIS-IS-STDOUT' in dta)
         self.assertTrue('THIS-IS-STDERR' in dta)
 
+    #: the methods of a model server callable over Pyro
+    remoteMethods={'getApplicationSignature','getName','getNSName','getModelMetadata','getStatus','getStatusExtended',
+                   'getNumberOfFreeJobs','preAllocate','allocateJob','terminateJob','getLogFile','uploadFile','getPyroFile'}
+
+    def test_remoteMethods(self):
+        'Only the listed methods are exposed: registerPyro, terminate, getJobWorkDir, ... are not (the whole class used to be).'
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appExposed',workDir=cls.tmp,appClass=testApp.testApp,maxJobs=1)
+        uri=cls.daemon.register(srv)
+        srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName='appExposed',exclusiveDaemon=False)
+        try:
+            remote=Pyro5.api.Proxy(uri)
+            remote._pyroBind()
+            self.assertEqual(remote._pyroMethods,self.remoteMethods)
+            for name,args in [('registerPyro',()),('terminate',(True,)),('terminateAllJobs',()),('runServer',()),('getJobWorkDir',('../x',))]:
+                with self.assertRaises(AttributeError,msg=name): getattr(remote,name)(*args)
+            # the server is untouched
+            self.assertEqual(srv.pyroURI,uri)
+            self.assertTrue(srv.acceptingJobs)
+            self.assertEqual(remote.getApplicationSignature(),'Mupif.JobManager.ModelServer')
+            self.assertEqual(remote.getNSName(),'appExposed')
+            self.assertEqual(remote.getStatusExtended().maxJobs,1)
+        finally:
+            cls.daemon.unregister(srv)
+            srv.terminate(force=True)
+
     def test_timeout(self):
         cls=self.__class__
         jobManTime=mp.ModelServer(ns=cls.ns,appName='appTimeout',workDir=cls.tmp,appClass=TimeoutModel,maxJobs=1)

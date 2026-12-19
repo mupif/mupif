@@ -126,7 +126,6 @@ class ModelServerStatus(BareData):
     maxJobs: int
 
 
-@Pyro5.api.expose
 class ModelServerBase(object):
     """
     An abstract (base) class representing a job manager. The purpose of the job manager is the following:
@@ -135,6 +134,12 @@ class ModelServerBase(object):
     * To query the status of job
     * To cancel the given job
     * To register its interface to pyro name server
+
+    Only the methods marked with ``@Pyro5.api.expose`` can be called over Pyro, where anyone who
+    reaches the server can call them (Pyro has no authentication). Methods for the process that runs
+    the server (:meth:`registerPyro`, :meth:`terminate`, :meth:`getJobWorkDir`, ...) are not exposed.
+    Pyro looks for the mark on the method that is actually called: a subclass that overrides an
+    exposed method has to mark its own method again.
 
     .. automethod:: __init__
     """
@@ -172,11 +177,13 @@ class ModelServerBase(object):
         self.appName = None
         self.exclusiveDaemon = None
 
+    @Pyro5.api.expose
     def getNumberOfFreeJobs(self):
         """
         Returns number of free jobs to be allocated.
         """
 
+    @Pyro5.api.expose
     def preAllocate(self, requirements=None):
         """
             Allows to pre-allocate(reserve) the resource. 
@@ -187,6 +194,7 @@ class ModelServerBase(object):
         """
         return False
 
+    @Pyro5.api.expose
     def allocateJob(self, user, ticket=None):
         """
         Allocates a new job.
@@ -201,6 +209,7 @@ class ModelServerBase(object):
         log.debug('JobManager:allocateJob is abstract')
         return JOBMAN_ERR, None
 
+    @Pyro5.api.expose
     def terminateJob(self, jobID):
         """
         Terminates the given job, frees the associated recources.
@@ -220,8 +229,10 @@ class ModelServerBase(object):
 
         :param str jobID: jobID
         """
+    @Pyro5.api.expose
     def getStatus(self) -> List[ModelServerStatus.JobStatus]: return []
 
+    @Pyro5.api.expose
     def getNSName(self):
         """
         Return the name under which this model server is registered in the nameserver.
@@ -236,6 +247,7 @@ class ModelServerBase(object):
         # self.appName is set by registerPyro to the name actually registered in the nameserver
         return self.appName or self.getName()
 
+    @Pyro5.api.expose
     def getName(self):
         """
         Return the base name of the model server: the name given at construction (``appName``).
@@ -246,8 +258,10 @@ class ModelServerBase(object):
         return self.applicationName
 
     # implemented in SimpleJobManager
+    @Pyro5.api.expose
     def getModelMetadata(self): pass
 
+    @Pyro5.api.expose
     def uploadFile(self, jobID, filename, pyroFile):
         """
         Uploads the given file to application server, files are uploaded to dedicated jobID directory
@@ -256,6 +270,7 @@ class ModelServerBase(object):
         :param PyroFile pyroFile: source pyroFile
         """
 
+    @Pyro5.api.expose
     def getPyroFile(self, jobID, filename, buffSize=1024):
         """
         Returns the (remote) PyroFile representation of given file.
