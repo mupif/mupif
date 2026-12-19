@@ -152,7 +152,12 @@ def connectNameserver(nshost: Optional[str] = None, nsport: int = 0, timeOut: fl
     """
     Connects to a NameServer.
 
-    :param str nshost: IP address of nameServer
+    A host name may resolve to several addresses (``localhost`` typically to ``::1`` and ``127.0.0.1``), while the
+    nameserver listens on one of them only. Pyro itself tries the first address only, so the connection is
+    pre-checked with :func:`socket.create_connection`, which tries them all, and Pyro is given the address that
+    answered.
+
+    :param str nshost: host name or IP address of the nameserver
     :param int nsport: Nameserver port.
     :param float timeOut: Waiting time for response in seconds
     :return: NameServer
@@ -169,7 +174,11 @@ def connectNameserver(nshost: Optional[str] = None, nsport: int = 0, timeOut: fl
         try:
             conn = socket.create_connection((nshost, nsport), timeout=timeOut)
             log.debug(f'Connection to {nshost}:{nsport} is possible.')
+            peer = conn.getpeername()[0]
             conn.close()
+            if peer != nshost:
+                log.debug(f'Nameserver host {nshost} answered at {peer}; using that address.')
+                nshost = peer
         except Exception:
             log.exception(f'Socket pre-check failed: can not connect to a LISTENING port of nameserver on {nshost}:{nsport}. Does a firewall block INPUT or OUTPUT on the port?')
             raise
