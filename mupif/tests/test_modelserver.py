@@ -66,6 +66,24 @@ class SlowJobModel(mp.Model):
         import time, os
         if os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appThreaded'): time.sleep(3)
 
+@Pyro5.api.expose
+class HangingMetadataModel(mp.Model):
+    'A model whose job does not answer getMetadata("Timeout") for 30 s (the model server asks for it when the job starts).'
+    def getMetadata(self,key,*args,**kw):
+        import time, os
+        if key=='Timeout' and os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appHang'): time.sleep(30)
+        return super().getMetadata(key,*args,**kw)
+
+def jobProcesses(jobID):
+    'Running processes of the job *jobID* (told by MUPIF_LOG_PROCESSNAME in their environment: the command line has no job ID).'
+    import psutil
+    ret=[]
+    for p in psutil.process_iter():
+        try:
+            if p.environ().get('MUPIF_LOG_PROCESSNAME')==jobID and p.status()!=psutil.STATUS_ZOMBIE: ret.append(p)
+        except (psutil.AccessDenied,psutil.NoSuchProcess,psutil.ZombieProcess): pass
+    return ret
+
 # find free port so that previously hung test does not block us
 def availablePort(p0,p1,host='127.0.0.1'):
     import socket
@@ -342,6 +360,34 @@ class ModelServer_TestCase(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ,{'MUPIF_PYRO_SERVERTYPE':'forked'}):
             with self.assertRaises(ValueError): mp.pyroutil.serverDaemonType()
 
+    def test_startingJobDoesNotBlockServer(self):
+        'While a job is being started, the server answers (the lock used to be held); a job not answering is given up after jobStartTimeout, its slot freed.'
+        import threading
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appHang',workDir=cls.tmp,appClass=HangingMetadataModel,maxJobs=2)
+        srv.jobStartTimeout=3
+        errors=[]
+        def allocate():
+            try: srv.allocateJob(user='user')
+            except Exception as e: errors.append(e)
+        th=threading.Thread(target=allocate)
+        th.start()
+        try:
+            time.sleep(1)
+            t0=time.time()
+            self.assertEqual(srv.getStatus(),[])
+            self.assertEqual(srv.getNumberOfFreeJobs(),1) # the starting job holds its slot
+            self.assertLess(time.time()-t0,0.5)
+            self.assertEqual(len(jobProcesses('1@appHang')),1) # the job runs (and is found by its environment)
+            th.join(20)
+            self.assertFalse(th.is_alive())
+            self.assertEqual(len(errors),1) # getMetadata timed out
+            self.assertEqual(srv.getNumberOfFreeJobs(),2)
+            self.assertEqual(jobProcesses('1@appHang'),[])
+        finally:
+            for p in jobProcesses('1@appHang'): p.kill()
+            srv.terminate(force=True)
+
     def test_timeout(self):
         cls=self.__class__
         jobManTime=mp.ModelServer(ns=cls.ns,appName='appTimeout',workDir=cls.tmp,appClass=TimeoutModel,maxJobs=1)
@@ -400,7 +446,7 @@ class ModelServer_TestCase(unittest.TestCase):
         srv.jobStartTimeout=1
         uri=cls.daemon.register(srv)
         srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName='appSlow',exclusiveDaemon=False)
-        def jobs(): return [p for p in psutil.process_iter(['cmdline']) if any('1@appSlow' in c for c in (p.info['cmdline'] or []))]
+        def jobs(): return jobProcesses('1@appSlow')
         try:
             with self.assertRaises(RuntimeError): srv.allocateJob(user='user')
             self.assertEqual(jobs(),[])

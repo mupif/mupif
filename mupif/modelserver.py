@@ -176,6 +176,8 @@ class ModelServer (modelserverbase.ModelServerBase):
         # arrived as a string and was not recognised, so every remote preAllocate leaked a slot.
         self.tickets: dict[str, float] = {}
         self.jobCounter = 0
+        #: IDs of jobs being started (see :meth:`_allocateJob`): their slots are taken
+        self._startingJobs: set[str] = set()
         self.lock = threading.Lock()
         self.applicationClass = appClass
         self.server = server
@@ -347,7 +349,7 @@ class ModelServer (modelserverbase.ModelServerBase):
     def getNumberOfFreeJobs(self):
         """Return the number of jobs which can be allocated now: free slots minus valid pre-allocation tickets."""
         with self.lock:
-            return self.maxJobs - len(self.activeJobs) - self.__getNumberOfActiveTickets()
+            return self.maxJobs - self._busySlots() - self.__getNumberOfActiveTickets()
 
     @Pyro5.api.expose
     def preAllocate(self, requirements=None):
@@ -369,7 +371,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         self._updateActiveJobs()
         with self.lock:
             prealocatedJobs = self.__getNumberOfActiveTickets()
-            if (len(self.activeJobs) + prealocatedJobs) >= self.maxJobs:
+            if (self._busySlots() + prealocatedJobs) >= self.maxJobs:
                 return None
             else:
                 ticket = str(uuid.uuid4())
@@ -418,115 +420,144 @@ class ModelServer (modelserverbase.ModelServerBase):
         self._updateActiveJobs()
         if not self.acceptingJobs:
             raise RuntimeError('Not accepting any new jobs (soft-terminate has been called already).')
+        # the slot is reserved under the lock; the job is started and waited for without it (that takes up to
+        # jobStartTimeout, and the lock used to be held all the while: getStatus, preAllocate, terminateJob ...
+        # waited too)
         with self.lock:
             log.info('allocateJob...')
             # allocate job if valid ticket given or available resource exist
             ntickets = self.__getNumberOfActiveTickets()
             validTicket = ticket and self.__checkTicket(ticket)
-            if validTicket or ((len(self.activeJobs)+ntickets) < self.maxJobs):
-                if validTicket:
-                    del self.tickets[str(ticket)]  # the ticket is used up
-                # update job counter
-                self.jobCounter = self.jobCounter+1
-                # the job registers itself in the nameserver under its jobID, so the ID must be unique
-                # among all running model servers: use the registered (instance) name, not the base
-                # name shared by all instances of this model server; for a single instance
-                # registered under its base name this is the same as before ("N@appName")
-                jobID = str(self.jobCounter)+"@"+self.getNSName()
-                log.debug('trying to allocate '+jobID)
-                # run the new application instance served by corresponding pyro daemon in a new process
-
-                try:
-                    targetWorkDir = self.getJobWorkDir(jobID)
-                    log.info('checking target workdir %s', targetWorkDir)
-                    if not os.path.exists(targetWorkDir):
-                        os.makedirs(targetWorkDir)
-                        log.info('creating target workdir %s', targetWorkDir)
-
-                        if self.includeFiles:
-                            for incF in self.includeFiles:
-                                # copy
-                                path_source = os.path.join(os.getcwd(), str(incF))
-                                path_dest = os.path.join(targetWorkDir, str(incF))
-                                shutil.copy(path_source, path_dest)
-
-                except Exception as e:
-                    log.exception(e)
-                    raise
-                    # return JOBMAN_ERR, None
-                # the job process, once spawned: killed again if the allocation fails (see _discardJob)
-                proc = None
-                try:
-                    args = ModelServer.SpawnedProcessArgs(
-                        uriFileName=targetWorkDir+'/_mupif_uri',
-                        nsUri=str(self.ns._pyroUri),
-                        jobID=jobID,
-                        cwd=targetWorkDir,
-                        appName=self.applicationName,
-                        # the job imports the class by its name (as unpickling a class did before)
-                        entrypoint=spec.entrypoint if spec.entrypoint is not None else classEntrypoint(spec.appClass),
-                    )
-                    argsFileName = os.path.join(targetWorkDir, ModelServer.SpawnedProcessArgs.fileName)
-                    args.toFile(argsFileName)
-                    jobLogName = targetWorkDir+'/_mupif_job.log'
-                    jobLog = open(jobLogName, 'w')
-                    log.info(f'Logging into {jobLogName} (+ {remoteLogUri} remotely)')
-                    base = dict(os.environ)
-                    # this will redirect logs the moment mupif is imported on the remote side
-                    if remoteLogUri:
-                        base['MUPIF_LOG_PYRO'] = remoteLogUri
-                    # to be tuned?
-                    base['MUPIF_LOG_LEVEL'] = 'DEBUG'
-                    base['MUPIF_LOG_PROCESSNAME'] = f'{jobID}'
-                    # the launcher chooses the interpreter and its environment (the server's own one by
-                    # default, see mupif.launcher.LocalPythonLauncher, which also puts the server's
-                    # sys.path to PYTHONPATH so that the job can import what the server could). It
-                    # gets the MUPIF_* variables of the job set above (a container launcher passes
-                    # them into the container) and the job's work directory (to be made visible there)
-                    env = launcher.env(base)
-                    cmd = launcher.command(['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', argsFileName], workDir=targetWorkDir)
-                    log.debug(f'Starting job {jobID} with launcher {launcher.describe()}')
-                    proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env)
-                    t0 = time.time()
-                    tMax = self.jobStartTimeout
-                    while time.time()-t0 < tMax:
-                        if os.path.exists(args.uriFileName):
-                            uri = open(args.uriFileName, 'r').read()
-                            os.remove(args.uriFileName)
-                            break
-                        else:
-                            time.sleep(.1)
-                    else:
-                        log.error('This is the subprocess log file contents: \n'+open(jobLogName, 'r').read())
-                        raise RuntimeError(f'Timeout waiting {tMax}s for URI from spawned process'+(f' (process died meanwhile with exit status {proc.returncode})' if proc.poll() else '')+'. The process log inline follows:\n'+open(jobLogName, 'r').read())
-
-                    log.info('Received URI: %s' % uri)
-                    jobPort = int(uri.split(':')[-1])
-                    log.info(f'Job runs on port {jobPort}')
-
-                    # get model metadta remotely
-                    model = Pyro5.api.Proxy(uri)
-                    timeout = model.getMetadata('Timeout')
-                except Exception as e:
-                    log.exception(e)
-                    # the job is not handed out nor recorded in activeJobs: nobody would ever
-                    # terminate it, and it would keep running (and keep its nameserver entry)
-                    self._discardJob(proc, jobID)
-                    raise
-
-                # check if uri is ok
-                # either by doing some sort of regexp or query ns for it
-                start = timeTime.time()
-                self.activeJobs[jobID] = ModelServer.ActiveJob(proc=proc, starttime=start, timeout=timeout, user=user, uri=uri, port=jobPort, jobLogName=jobLogName, remoteLogUri=remoteLogUri)
-                log.debug('ModelServer: new process ')
-                log.debug(self.activeJobs[jobID])
-
-                log.info('ModelServer:allocateJob: allocated ' + jobID)
-                return modelserverbase.JOBMAN_OK, jobID, jobPort
-            else:
-                log.error(f'ModelServer: no more resources, activeJobs:{len(self.activeJobs)} + nTickets:{self.__getNumberOfActiveTickets()} >= maxJobs:{self.maxJobs}')
+            if not (validTicket or self._busySlots()+ntickets < self.maxJobs):
+                log.error(f'ModelServer: no more resources, jobs:{self._busySlots()} + nTickets:{ntickets} >= maxJobs:{self.maxJobs}')
                 raise modelserverbase.ModelServerNoResourcesException("ModelServer: no more resources")
-                # return (JOBMAN_NO_RESOURCES,None)
+            if validTicket:
+                del self.tickets[str(ticket)]  # the ticket is used up
+            # update job counter
+            self.jobCounter = self.jobCounter+1
+            # the job registers itself in the nameserver under its jobID, so the ID must be unique
+            # among all running model servers: use the registered (instance) name, not the base
+            # name shared by all instances of this model server; for a single instance
+            # registered under its base name this is the same as before ("N@appName")
+            jobID = str(self.jobCounter)+"@"+self.getNSName()
+            self._startingJobs.add(jobID)
+        try:
+            job = self._startJob(jobID, user=user, remoteLogUri=remoteLogUri, spec=spec, launcher=launcher)
+        except BaseException:
+            with self.lock:
+                self._startingJobs.discard(jobID)
+            raise
+        with self.lock:
+            self._startingJobs.discard(jobID)
+            if self.acceptingJobs:
+                self.activeJobs[jobID] = job
+        if jobID not in self.activeJobs:
+            # terminate() was called meanwhile: the job would not be terminated by it
+            self._discardJob(job.proc, jobID)
+            raise RuntimeError('Not accepting any new jobs (soft-terminate has been called while the job was starting).')
+        log.debug(f'ModelServer: new process {job}')
+        log.info('ModelServer:allocateJob: allocated ' + jobID)
+        return modelserverbase.JOBMAN_OK, jobID, job.port
+
+    def _busySlots(self):
+        """Return the number of slots taken: active jobs and jobs being started. Called with :attr:`lock` held."""
+        return len(self.activeJobs) + len(self._startingJobs)
+
+    def _startJob(self, jobID, *, user, remoteLogUri, spec, launcher) -> 'ModelServer.ActiveJob':
+        """
+        Start the job *jobID*, wait until it reports its URI, and return its record; called without :attr:`lock`.
+
+        A job which fails to start is killed and removed from the nameserver (:meth:`_discardJob`) and the error
+        raised.
+
+        :param jobID: the job ID (its slot reserved in :attr:`_startingJobs`)
+        :param user: who allocates it
+        :param remoteLogUri: where the job logs (or None)
+        :param spec: model of the job
+        :param launcher: launcher of the job (prepared)
+        :rtype: ModelServer.ActiveJob
+        """
+        log.debug('trying to allocate '+jobID)
+        try:
+            targetWorkDir = self.getJobWorkDir(jobID)
+            log.info('checking target workdir %s', targetWorkDir)
+            if not os.path.exists(targetWorkDir):
+                os.makedirs(targetWorkDir)
+                log.info('creating target workdir %s', targetWorkDir)
+
+                if self.includeFiles:
+                    for incF in self.includeFiles:
+                        # copy
+                        path_source = os.path.join(os.getcwd(), str(incF))
+                        path_dest = os.path.join(targetWorkDir, str(incF))
+                        shutil.copy(path_source, path_dest)
+
+        except Exception as e:
+            log.exception(e)
+            raise
+            # return JOBMAN_ERR, None
+        # the job process, once spawned: killed again if the allocation fails (see _discardJob)
+        proc = None
+        try:
+            args = ModelServer.SpawnedProcessArgs(
+                uriFileName=targetWorkDir+'/_mupif_uri',
+                nsUri=str(self.ns._pyroUri),
+                jobID=jobID,
+                cwd=targetWorkDir,
+                appName=self.applicationName,
+                # the job imports the class by its name (as unpickling a class did before)
+                entrypoint=spec.entrypoint if spec.entrypoint is not None else classEntrypoint(spec.appClass),
+            )
+            argsFileName = os.path.join(targetWorkDir, ModelServer.SpawnedProcessArgs.fileName)
+            args.toFile(argsFileName)
+            jobLogName = targetWorkDir+'/_mupif_job.log'
+            jobLog = open(jobLogName, 'w')
+            log.info(f'Logging into {jobLogName} (+ {remoteLogUri} remotely)')
+            base = dict(os.environ)
+            # this will redirect logs the moment mupif is imported on the remote side
+            if remoteLogUri:
+                base['MUPIF_LOG_PYRO'] = remoteLogUri
+            # to be tuned?
+            base['MUPIF_LOG_LEVEL'] = 'DEBUG'
+            base['MUPIF_LOG_PROCESSNAME'] = f'{jobID}'
+            # the launcher chooses the interpreter and its environment (the server's own one by
+            # default, see mupif.launcher.LocalPythonLauncher, which also puts the server's
+            # sys.path to PYTHONPATH so that the job can import what the server could). It
+            # gets the MUPIF_* variables of the job set above (a container launcher passes
+            # them into the container) and the job's work directory (to be made visible there)
+            env = launcher.env(base)
+            cmd = launcher.command(['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', argsFileName], workDir=targetWorkDir)
+            log.debug(f'Starting job {jobID} with launcher {launcher.describe()}')
+            proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env)
+            t0 = time.time()
+            tMax = self.jobStartTimeout
+            while time.time()-t0 < tMax:
+                if os.path.exists(args.uriFileName):
+                    uri = open(args.uriFileName, 'r').read()
+                    os.remove(args.uriFileName)
+                    break
+                else:
+                    time.sleep(.1)
+            else:
+                log.error('This is the subprocess log file contents: \n'+open(jobLogName, 'r').read())
+                raise RuntimeError(f'Timeout waiting {tMax}s for URI from spawned process'+(f' (process died meanwhile with exit status {proc.returncode})' if proc.poll() else '')+'. The process log inline follows:\n'+open(jobLogName, 'r').read())
+
+            log.info('Received URI: %s' % uri)
+            jobPort = int(uri.split(':')[-1])
+            log.info(f'Job runs on port {jobPort}')
+
+            # get model metadta remotely; a model which does not answer is not waited for for ever
+            with Pyro5.api.Proxy(uri) as model:
+                model._pyroTimeout = self.jobStartTimeout
+                timeout = model.getMetadata('Timeout')
+        except Exception as e:
+            log.exception(e)
+            # the job is not handed out nor recorded in activeJobs: nobody would ever
+            # terminate it, and it would keep running (and keep its nameserver entry)
+            self._discardJob(proc, jobID)
+            raise
+
+        return ModelServer.ActiveJob(proc=proc, starttime=timeTime.time(), timeout=timeout, user=user, uri=uri, port=jobPort, jobLogName=jobLogName, remoteLogUri=remoteLogUri)
 
     def _discardJob(self, proc, jobID):
         """
