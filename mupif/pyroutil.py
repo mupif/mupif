@@ -22,6 +22,9 @@ import os
 import re
 import Pyro5
 import Pyro5.api
+import Pyro5.errors
+import Pyro5.protocol
+import zlib
 import socket
 import getpass
 import subprocess
@@ -49,6 +52,53 @@ Pyro5.config.SERIALIZER = "serpent"
 Pyro5.config.SERVERTYPE = "multiplex"
 
 Pyro5.config.COMMTIMEOUT = 60
+
+#: default of the largest Pyro message accepted or sent (``MUPIF_MAX_MESSAGE``): 1 GiB
+DEFAULT_MAX_MESSAGE = 2**30
+
+
+class _BoundedZlib:
+    """
+    Stands for :mod:`zlib` in :mod:`Pyro5.protocol`: decompresses a received message only up to
+    ``Pyro5.config.MAX_MESSAGE_SIZE`` bytes.
+
+    Pyro checks the size of a message before decompressing it, so a small compressed message (any peer
+    may set the compression flag) could expand to any size in the receiver's memory. Everything else is
+    the real :mod:`zlib`.
+    """
+    def __getattr__(self, name):
+        return getattr(zlib, name)
+
+    @staticmethod
+    def decompress(data):
+        limit = Pyro5.config.MAX_MESSAGE_SIZE
+        d = zlib.decompressobj()
+        out = d.decompress(data, limit + 1)
+        if len(out) > limit or d.unconsumed_tail:
+            raise Pyro5.errors.ProtocolError(f'decompressed message too large (more than {limit} bytes, MUPIF_MAX_MESSAGE)')
+        out += d.flush()
+        if len(out) > limit:
+            raise Pyro5.errors.ProtocolError(f'decompressed message too large (more than {limit} bytes, MUPIF_MAX_MESSAGE)')
+        return out
+
+
+def setMessageLimit(limit=None):
+    """
+    Set the largest Pyro message this process accepts and sends, also after decompression.
+
+    Called when mupif is imported, with the limit from ``MUPIF_MAX_MESSAGE`` (bytes, default
+    :data:`DEFAULT_MAX_MESSAGE`). Larger data go as files (:class:`mupif.PyroFile`, heavy data), in chunks.
+
+    :param int limit: bytes; None: from the environment
+    """
+    if limit is None:
+        limit = int(os.environ.get('MUPIF_MAX_MESSAGE', DEFAULT_MAX_MESSAGE))
+    Pyro5.config.MAX_MESSAGE_SIZE = limit
+    if not isinstance(Pyro5.protocol.zlib, _BoundedZlib):
+        Pyro5.protocol.zlib = _BoundedZlib()
+
+
+setMessageLimit()
 
 import importlib.resources
 
