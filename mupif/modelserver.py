@@ -179,6 +179,9 @@ class ModelServer (modelserverbase.ModelServerBase):
         self.jobCounter = 0
         #: IDs of jobs being started (see :meth:`_allocateJob`): their slots are taken
         self._startingJobs: set[str] = set()
+        #: jobs being stopped (see :meth:`terminateJob`): no longer active, but their slots are taken until the
+        #: process has ended
+        self._stoppingJobs: dict[str, 'ModelServer.ActiveJob'] = {}
         self.lock = threading.Lock()
         self.applicationClass = appClass
         self.server = server
@@ -312,7 +315,15 @@ class ModelServer (modelserverbase.ModelServerBase):
             del self.tickets[t]
         return len(self.tickets)
 
-    def _updateActiveJobs(self):
+    def _updateActiveJobs(self, stopExpired=False):
+        """
+        Move the jobs which ended to :attr:`doneJobs`; with *stopExpired*, also stop the jobs over their timeout.
+
+        :param bool stopExpired: terminate (:meth:`terminateJob`) the jobs alive longer than their timeout; only the
+            job monitor (:meth:`_childMonitorLoop`) does, the other callers only take note of ended jobs. Stopping
+            a job waits for it (SIGTERM, then SIGKILL), without holding :attr:`lock`.
+        """
+        expired = []
         with self.lock:
             # take note of processes terminated asynchronously
             dead = []
@@ -329,13 +340,16 @@ class ModelServer (modelserverbase.ModelServerBase):
                 self.doneJobs[d] = self.activeJobs[d]
                 del self.activeJobs[d]
 
-            for jobId, job in self.activeJobs.items():
-                alive = time.time()-job.starttime
-                if alive > job.timeout > 0:
-                    log.error(f'Job {jobId}: alive for {alive:.0f} s, more than its timeout {job.timeout} s: terminating.')
-                    # don't call terminateJob directly: self.lock would deadlock
-                    # instead terminate the process, this will be picked up above in later
-                    self._signalJob(job.proc, signal.SIGTERM)
+            if stopExpired:
+                for jobId, job in self.activeJobs.items():
+                    alive = time.time()-job.starttime
+                    if alive > job.timeout > 0:
+                        log.error(f'Job {jobId}: alive for {alive:.0f} s, more than its timeout {job.timeout} s: terminating.')
+                        expired.append(jobId)
+        # outside the lock: terminateJob takes it. (The job used to be sent SIGTERM here, at every check, and was
+        # never killed if it ignored it; it kept its slot and its nameserver entry.)
+        for jobId in expired:
+            self.terminateJob(jobId)
 
     def _childMonitorLoop(self):
         """
@@ -347,7 +361,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         """
         while not self._monitorStop.wait(1):
             try:
-                self._updateActiveJobs()
+                self._updateActiveJobs(stopExpired=True)
             except Exception:
                 log.exception('Checking the jobs failed')
 
@@ -467,8 +481,8 @@ class ModelServer (modelserverbase.ModelServerBase):
         return modelserverbase.JOBMAN_OK, jobID, job.port
 
     def _busySlots(self):
-        """Return the number of slots taken: active jobs and jobs being started. Called with :attr:`lock` held."""
-        return len(self.activeJobs) + len(self._startingJobs)
+        """Return the number of slots taken: active jobs, jobs being started and jobs being stopped. Called with :attr:`lock` held."""
+        return len(self.activeJobs) + len(self._startingJobs) + len(self._stoppingJobs)
 
     def _startJob(self, jobID, *, user, remoteLogUri, spec, launcher) -> 'ModelServer.ActiveJob':
         """
@@ -583,10 +597,26 @@ class ModelServer (modelserverbase.ModelServerBase):
         :param jobID: the job's ID (its nameserver name)
         """
         self._stopProcess(proc, jobID)
+        self._removeJobFromNameserver(jobID)
+
+    def _removeJobFromNameserver(self, jobID):
+        """
+        Remove the nameserver entry of the job *jobID*; never raises (a failure, e.g. the nameserver is down, is
+        logged).
+
+        Job IDs are unique to this server instance (``N-<random>@<registered name>``), so the entry is the job's.
+        A proxy of its own is used: this is called from the job monitor and from Pyro worker threads, and claiming
+        :attr:`ns` (shared with whoever created the server) took it away from its owner's thread.
+        """
         try:
-            # job IDs are unique to this server instance (N@<registered name>), so the entry is the job's
-            self.ns._pyroClaimOwnership()
-            self.ns.remove(jobID)
+            uri = getattr(self.ns, '_pyroUri', None)
+            if uri is None:
+                self.ns._pyroClaimOwnership()
+                self.ns.remove(jobID)
+                return
+            with Pyro5.api.Proxy(uri) as ns:
+                ns._pyroTimeout = self.ns._pyroTimeout
+                ns.remove(jobID)
         except Exception:
             log.exception(f'Could not remove {jobID} from the nameserver')
 
@@ -664,6 +694,10 @@ class ModelServer (modelserverbase.ModelServerBase):
         nameserver entry.) The process is stopped first and the slot freed; the job's nameserver entry is
         removed afterwards, and a failure there (e.g. the nameserver is down) is only logged.
 
+        The job leaves :attr:`activeJobs` at once; while its process is stopped (up to twice the grace of
+        :meth:`_stopProcess`) it is in :attr:`_stoppingJobs`, keeping its slot, and :attr:`lock` is not held, so
+        the server keeps answering.
+
         :param str jobID: the job's ID, as returned by :meth:`allocateJob`
         :param str user: who asks, in the form given to :meth:`allocateJob` (``user@host``); if it is not
                          the user the job was allocated for, a warning is logged. This is not
@@ -679,15 +713,15 @@ class ModelServer (modelserverbase.ModelServerBase):
                 return modelserverbase.JOBMAN_ERR
             if user is not None and user != job.user:
                 log.warning(f'terminateJob: job {jobID} of {job.user!r} terminated by {user!r}.')
-            self._stopProcess(job.proc, jobID)
-            self.doneJobs[jobID] = job
-            log.debug(f'ModelServer:terminateJob: job {jobID} terminated')
+            self._stoppingJobs[jobID] = job
         try:
-            # job IDs are unique to this server instance (N@<registered name>), so the entry is the job's
-            self.ns._pyroClaimOwnership()
-            self.ns.remove(jobID)
-        except Exception:
-            log.exception(f'Could not remove {jobID} from the nameserver')
+            self._stopProcess(job.proc, jobID)
+        finally:
+            with self.lock:
+                del self._stoppingJobs[jobID]
+                self.doneJobs[jobID] = job
+        log.debug(f'ModelServer:terminateJob: job {jobID} terminated')
+        self._removeJobFromNameserver(jobID)
         return modelserverbase.JOBMAN_OK
 
     def terminateAllJobs(self):

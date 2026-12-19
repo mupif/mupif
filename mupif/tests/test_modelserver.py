@@ -8,6 +8,7 @@ from mupif.tests import testApp
 
 import unittest
 import time
+import signal
 import mupif
 import mupif as mp
 import mupif.tests.testApp as testApp
@@ -47,6 +48,17 @@ class TimeoutModel(mp.Model):
     def solveStep(self,*args,**kw):
         import time
         time.sleep(10)
+
+@Pyro5.api.expose
+class StubbornTimeoutModel(mp.Model):
+    'A model with a 1 s timeout whose job ignores SIGTERM (it blocks the signal); normal in the model server itself.'
+    def __init__(self,metadata=None):
+        super().__init__()
+        self.updateMetadata({'Timeout':1})
+        import os, signal
+        # blocked in the main thread before any other thread starts: all threads of the job inherit the mask, and a
+        # SIGTERM handler installed later does not unblock it
+        if os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appStubborn'): signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGTERM})
 
 @Pyro5.api.expose
 class SlowStartModel(mp.Model):
@@ -492,9 +504,43 @@ class ModelServer_TestCase(unittest.TestCase):
         self.assertEqual(jobManTime.getStatus(),[])
         (retCode,jobId,port)=jobManTime.allocateJob(user='user')
         self.assertEqual(retCode,mp.jobmanager.JOBMAN_OK)
-        time.sleep(2) # this will trigger the timeout of 1s
-        stat=jobManTime.getStatus()
-        self.assertEqual(len(stat),0) # not in active jobs anymore
+        proc=jobManTime.activeJobs[jobId].proc
+        # the job is stopped within a second of its timeout (checked every second) and seen as ended at the next
+        # check; waiting a fixed 2 s raced with that on slow machines
+        deadline=time.time()+15
+        while time.time()<deadline and (jobManTime.getStatus() or jobManTime.getNumberOfFreeJobs()!=1): time.sleep(0.1)
+        self.assertEqual(jobManTime.getStatus(),[]) # not in active jobs anymore
+        self.assertIsNotNone(proc.poll())
+        self.assertEqual(jobManTime.getNumberOfFreeJobs(),1)
+        jobManTime.terminate()
+
+    def test_timeoutStopsStubbornJob(self):
+        """
+        A job over its timeout which ignores SIGTERM is killed, its slot freed and its nameserver entry removed,
+        without blocking the server meanwhile. (It used to be sent SIGTERM every second, forever.)
+        """
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appStubborn',workDir=cls.tmp,appClass=StubbornTimeoutModel,maxJobs=1)
+        uri=cls.daemon.register(srv)
+        srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName=srv.appName,exclusiveDaemon=False)
+        retCode,jobId,port=srv.allocateJob(user='user')
+        self.assertEqual(retCode,mp.jobmanager.JOBMAN_OK)
+        self.assertIn(jobId,cls.ns.list())
+        proc=srv.activeJobs[jobId].proc
+        slowest=0.
+        deadline=time.time()+15
+        while time.time()<deadline and (proc.poll() is None or srv.getNumberOfFreeJobs()!=1):
+            t=time.time()
+            srv.getStatus()
+            slowest=max(slowest,time.time()-t)
+            time.sleep(0.1)
+        self.assertEqual(proc.returncode,-signal.SIGKILL)
+        self.assertEqual(srv.getStatus(),[])
+        self.assertEqual(srv.getNumberOfFreeJobs(),1)
+        self.assertNotIn(jobId,cls.ns.list())
+        # stopping waits for the job (SIGTERM, 2 s, SIGKILL) without holding the server lock
+        self.assertLess(slowest,1.)
+        srv.terminate()
 
     def test_preallocateTicketExpires(self):
         'An unused ticket stops holding its slot after ticketExpireTimeout (it used to hold it forever).'
