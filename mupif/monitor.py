@@ -3,16 +3,15 @@ import Pyro5.api
 import Pyro5.errors
 import urllib.parse
 import warnings
-import pickle
 import logging
 from numpy import int16
-import serpent
 import time
 import itertools
 import concurrent.futures
 
 from mupif.modelserverbase import JOBMAN_NO_RESOURCES
 from .baredata import BareData
+from . import pyrolog
 from .modelserverbase import ModelServerBase,ModelServerStatus
 from typing import List,Dict,Any,Optional
 import pydantic
@@ -44,9 +43,8 @@ def _query_job_log(remoteLogUri: str|None, logLines: int, timeout: float) -> Lis
         proxy=Pyro5.api.Proxy(remoteLogUri)
         proxy._pyroTimeout=timeout
         ll=proxy.tail(logLines, raw=True)
-        if isinstance(ll, dict): ll=serpent.tobytes(ll)
-        ll=pickle.loads(ll)
-        return [fmt.format(rec) for rec in ll]
+        # dictionaries of plain values, never unpickled (the logger at remoteLogUri need not be trusted)
+        return [fmt.format(pyrolog.recordFromDict(d)) for d in ll]
     except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError):
         return [f'<TIMEOUT getting remote log from {remoteLogUri}>']
     except:
@@ -262,8 +260,7 @@ def _query_scheduler_running_tail(weid,logUri,timeout):
     proxy = Pyro5.api.Proxy(logUri)
     proxy._pyroTimeout = timeout
     proxy._pyroMaxRetries = 1
-    rawTail = pickle.loads(serpent.tobytes(proxy.tail(10, raw=True)))
-    return rawTail
+    return [pyrolog.recordFromDict(d) for d in proxy.tail(10, raw=True)]
 
     # proxy=
     #    ret.append(sch)

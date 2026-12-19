@@ -3,18 +3,70 @@ import Pyro5
 import Pyro5.api
 import sys
 import time
-import pickle
-import serpent
 import threading
 import itertools
 import collections
 
 
+#: attributes of a :class:`logging.LogRecord` sent over the wire (see :func:`recordToDict`), with their types
+RECORD_FIELDS = {
+    'name': str, 'msg': str, 'levelname': str, 'levelno': int, 'pathname': str, 'filename': str, 'module': str,
+    'lineno': int, 'funcName': str, 'created': float, 'msecs': float, 'relativeCreated': float, 'thread': int,
+    'threadName': str, 'process': int, 'processName': str, 'exc_text': str, 'stack_info': str,
+}
+
+
+def recordToDict(record):
+    '''
+    Convert a log record to a dictionary of plain values, to be sent to another process.
+
+    The message is formatted with its arguments here, and the exception (if any) is formatted to text: the receiver
+    gets strings and numbers only, never objects (log records used to be pickled, which let the sender run code in
+    the receiver).
+
+    :param logging.LogRecord record: the record
+    :return: the attributes listed in :data:`RECORD_FIELDS` (those which are not None)
+    :rtype: dict
+    '''
+    d = {}
+    for k, t in RECORD_FIELDS.items():
+        if k == 'msg': v = record.getMessage()
+        elif k == 'exc_text':
+            v = record.exc_text
+            if v is None and record.exc_info: v = logging.Formatter().formatException(record.exc_info)
+        else: v = getattr(record, k, None)
+        if v is not None: d[k] = v if isinstance(v, t) else t(v)
+    return d
+
+
+def recordFromDict(d):
+    '''
+    Rebuild a log record from a dictionary made by :func:`recordToDict` in another process (which need not be
+    trusted): only the keys of :data:`RECORD_FIELDS` are taken, converted to their types.
+
+    :param dict d: the dictionary
+    :return: the record
+    :rtype: logging.LogRecord
+    :raises ValueError: *d* is not such a dictionary; this includes the pickled records sent by mupif before 2.4
+        (bytes, which arrive as a dictionary with ``data`` and ``encoding``), which are refused
+    '''
+    if not isinstance(d, dict) or 'msg' not in d:
+        if isinstance(d, (bytes, dict)):
+            raise ValueError('Refusing a log record which is not a dictionary of its attributes (pickled records, sent by mupif before 2.4, are not accepted).')
+        raise ValueError(f'Refusing a log record of type {type(d).__name__}: a dictionary of its attributes is expected.')
+    clean = {}
+    for k, t in RECORD_FIELDS.items():
+        if (v := d.get(k)) is None: continue
+        try: clean[k] = v if isinstance(v, t) else t(v)
+        except (TypeError, ValueError): raise ValueError(f'Log record attribute {k}={v!r} is not a {t.__name__}.')
+    return logging.makeLogRecord(clean)
+
+
 class PyroLogHandler(logging.StreamHandler):
     """
     Handler which sends records over Pyro; there is no formatting happening on this side of the logger,
-    it only sends pickled LogRecord over to the PyroLogReceiver side, which forwards the record to the
-    logger on the remote side. That is where formatting happens.
+    it only sends the record's attributes (see :func:`recordToDict`) over to the PyroLogReceiver side, which
+    forwards the record to the logger on the remote side. That is where formatting happens.
 
     The handler should be set up automatically when MUPIF_LOG_PYRO is set.
 
@@ -28,21 +80,16 @@ class PyroLogHandler(logging.StreamHandler):
         super().__init__()
 
     def emit(self, record):
+        '''
+        Send the record to the receiver, as a dictionary of its attributes (see :func:`recordToDict`).
+
+        :param logging.LogRecord record: the record
+        '''
         try:
-            # Format exception information into string and strip raw traceback objects
-            if record.exc_info:
-                if not record.exc_text:
-                    record.exc_text = self.format(record)
-                record.exc_info = None
-
-            # Render message if arguments exist, ensuring arguments aren't unpicklable
-            if record.args:
-                record.msg = record.getMessage()
-                record.args = None
-
+            d = recordToDict(record)
             with self.lock:
                 self.remoteLog._pyroClaimOwnership()
-                self.remoteLog.handleRecord(pickle.dumps(record))
+                self.remoteLog.handleRecord(d)
         except Exception:
             self.handleError(record)
 
@@ -66,15 +113,23 @@ class PyroLogReceiver(object):
         if tailHandler is None: tailHandler=TailLogHandler()
         self.tailHandler = tailHandler
 
-    def handleRecord(self, recPickle):
-        if isinstance(recPickle, dict):
-            recPickle = serpent.tobytes(recPickle)
-        rec = pickle.loads(recPickle)
+    def handleRecord(self, recDict):
+        '''
+        Dispatch a record received from a :class:`PyroLogHandler` to the local logging system; the address of the
+        sender is prepended to its process name.
+
+        :param dict recDict: the record's attributes (see :func:`recordToDict`)
+        :raises ValueError: *recDict* is not such a dictionary (see :func:`recordFromDict`)
+        '''
+        rec = recordFromDict(recDict)
         if Pyro5.callcontext.current_context.client:
             rec.processName=Pyro5.callcontext.current_context.client_sock_addr[0]+':'+rec.processName
         self.log.handle(rec)
 
     def tail(self, num=-1, raw=False):
+        '''
+        See :meth:`TailLogHandler.tail`.
+        '''
         return self.tailHandler.tail(num=num, raw=raw)
 
 
@@ -90,6 +145,15 @@ class TailLogHandler(logging.Handler):
         self.buf.append(record)
 
     def tail(self, num=-1, raw=False):
+        '''
+        Return the last records.
+
+        :param int num: number of records; all kept records if not positive
+        :param bool raw: return the records as dictionaries of their attributes (see :func:`recordToDict`;
+            rebuild them with :func:`recordFromDict`) rather than as formatted strings
+        :return: the records, oldest first
+        :rtype: list[str] or list[dict]
+        '''
         # everything
         if num <= 0:
             b = self.buf
@@ -97,7 +161,7 @@ class TailLogHandler(logging.Handler):
         else:
             b = itertools.islice(self.buf, max(0, len(self.buf)-num), None)
         if raw:
-            return pickle.dumps([rec for rec in b])
+            return [recordToDict(rec) for rec in b]
         else:
             return [self.format(rec) for rec in b]
 
