@@ -1,7 +1,7 @@
 '''
 Security tests of HDF5 files written by fields: unit and time are stored as plain values, and files storing them
 pickled (written by mupif before 2.4; unpickling runs code chosen by whoever wrote the file) are loaded only on
-explicit request (``allowPickle=True``).
+explicit request (``allowPickle=True``); mesh classes named in a file are never imported.
 '''
 import pickle
 
@@ -11,7 +11,7 @@ import pytest
 import astropy.units as au
 
 import mupif as mp
-from mupif.tests.test_deserialization import _CreatesMarker
+from mupif.tests.test_deserialization import _CreatesMarker, evilModule  # noqa: F401 (evilModule is a fixture)
 
 
 def makeField(time=1.5*au.s, unit=au.K):
@@ -96,3 +96,27 @@ def test_temporalFieldLegacyPickleRefused(tmp_path):
         with mp.SingleFileTemporalField(mode='readonly', h5path=str(f)):
             pass
     assert not marker.exists()
+
+
+def test_meshClassNotImported(tmp_path, evilModule):
+    '''A mesh group naming a class of another module is refused without importing that module.'''
+    import sys
+    name, marker = evilModule
+    f = tmp_path / 'm.h5'
+    with h5py.File(f, 'w') as h5:
+        makeField().getMesh().toHdf5Group(h5.create_group('mesh'))
+        h5['mesh'].attrs['__module__'], h5['mesh'].attrs['__class__'] = name, 'Thing'
+    with h5py.File(f, 'r') as h5:
+        with pytest.raises(ValueError, match='refused'):
+            mp.Mesh.makeFromHdf5group(h5['mesh'])
+    assert not marker.exists() and name not in sys.modules
+
+
+def test_meshRoundTrip(tmp_path):
+    '''An UnstructuredMesh is read back as such.'''
+    f = tmp_path / 'm.h5'
+    with h5py.File(f, 'w') as h5:
+        makeField().getMesh().toHdf5Group(h5.create_group('mesh'))
+    with h5py.File(f, 'r') as h5:
+        m = mp.Mesh.makeFromHdf5group(h5['mesh'])
+    assert type(m) is mp.UnstructuredMesh and m.getNumberOfVertices() == 3 and m.getNumberOfCells() == 1

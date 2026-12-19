@@ -824,15 +824,24 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
 
         Constructs HeavyUnstructuredMesh if data are saved in that format.
 
+        The class to instantiate is named by the group's ``__module__`` and ``__class__`` attributes; it must be
+        :class:`UnstructuredMesh` or one of its subclasses defined in this process. The names are never used to
+        import a module (whose import code would run) or to reach any other object, as the file need not be trusted.
+
         :return: new instance
         :rtype: :obj:`Mesh` or its subclass
+        :raises ValueError: the group names another class
         """
         # instantiate the right Mesh subclass
-        import importlib
         from mupif.vertex import Vertex
         from mupif.cell import Cell
+        from mupif.baredata import _allSubclasses
         assert UnstructuredMesh.isHere(h5grp=h5grp)
-        klass = getattr(importlib.import_module(h5grp.attrs['__module__']), h5grp.attrs['__class__'])
+        mod, name = h5grp.attrs.get('__module__', UnstructuredMesh.__module__), h5grp.attrs.get('__class__', UnstructuredMesh.__name__)
+        for klass in [UnstructuredMesh] + _allSubclasses(UnstructuredMesh):
+            if klass.__module__ == mod and klass.__name__ == name: break
+        else:
+            raise ValueError(f'HDF5 group {h5grp.name}: mesh class {mod}.{name} refused (UnstructuredMesh or its subclass expected).')
         ret = klass()
         mvc, mct, mci = h5grp['vertex_coords'], h5grp['cell_types'], h5grp['cell_vertices']
         # construct vertices
