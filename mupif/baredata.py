@@ -54,7 +54,6 @@ class BareData(ObjectBase):
     Base class for all serializable (baredata) objects; all objects which are sent over the wire via python must be recursively baredata, basic structures thereof (tuple, list, dict) or primitive types. There are some types handled in a special way, such as enum.IntEnum. Instance is reconstructed by classing the ``__new__`` method of the class (bypassing constructor) and processing ``dumpAttrs``:
 
     """
-    _pickleInside = False
     model_config = pydantic.ConfigDict(extra='forbid')
 
     # don't pickle attributes starting with underscore
@@ -98,11 +97,6 @@ class BareData(ObjectBase):
             # old-style: no support for nested classes, but backwards-compatible decoding (can be removed in non-mixed envs, and just use module:qualname always)
             if (k:=self.__class__).__name__ != k.__qualname__: ret['__class__'] = k.__module__+':'+k.__qualname__
             else: ret['__class__'] = k.__module__+'.'+k.__name__
-            # XXX: this changed after pydantic V2, so _pickleInside is True even if it is just class attribute?!
-            # XXX: and then, FieldInfo has not attribute field_info
-            if BareData._pickleInside and False:
-                ret['__pickle__'] = pickle.dumps(self)
-                return ret
             clss = self.__class__
         if issubclass(clss, pydantic.BaseModel):
             # only dump fields which are registered properly
@@ -140,17 +134,30 @@ class BareData(ObjectBase):
 
     @staticmethod
     def from_dict(dic, clss=None, obj=None):
+        '''
+        Reconstruct an object from its dictionary (see :meth:`to_dict`); nested dictionaries with ``__class__`` are
+        reconstructed recursively.
+
+        The dictionary usually comes from another process (a Pyro call, its result), which need not be trusted:
+        objects are only ever built from their attributes, never unpickled (a dictionary with ``__pickle__``, which
+        older versions accepted, is refused).
+
+        :param dict dic: the dictionary; its ``__class__`` key is removed
+        :param type clss: class to reconstruct (used when recursing into base classes); None to take it from
+            ``dic['__class__']``
+        :param obj: object being reconstructed (when recursing into base classes)
+        :return: the reconstructed object
+        :raises ValueError: *dic* carries a pickle (``__pickle__``)
+        '''
         def _create(d):
             if isinstance(d, dict) and '__class__' in d: return BareData.from_dict(d)
             elif isinstance(d, list): return [_create(d_) for d_ in d]
             elif isinstance(d, tuple): return tuple([_create(d_) for d_ in d])
             elif isinstance(d, dict): return dict([(k, _create(v)) for k, v in d.items()])
             else: return d
-        # we saved the inside with pickle, just unpickle here
+        # unpickling data from a peer runs code chosen by the peer: refused (no version of mupif sends this any more)
         if '__pickle__' in dic:
-            data = dic['__pickle__']
-            if type(data) == dict: data = serpent.tobytes(data)  # serpent serializes bytes in a funny way
-            return pickle.loads(data)
+            raise ValueError(f'Refusing to unpickle serialized {dic.get("__class__", "object")} (__pickle__): pickled data are not accepted.')
         if clss is None:
             import importlib, operator
             if ':' in (k:=dic.pop('__class__')):
