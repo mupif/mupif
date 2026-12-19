@@ -836,6 +836,17 @@ def getUserInfo():
     return username, hostname
 
 
+def jobUser():
+    """
+    Return who allocates jobs from this process, as model servers record it: ``user@host``.
+
+    Given to :meth:`~mupif.ModelServer.allocateJob` and :meth:`~mupif.ModelServer.terminateJob`.
+
+    :rtype: str
+    """
+    return '@'.join(getUserInfo())
+
+
 @deprecated.deprecated(reason='Use connectModelServer instead')
 def connectJobManager(*args,**kw):
     return connectModelServer(*args,**kw)
@@ -905,16 +916,16 @@ def allocateApplicationWithModelServer(*, ns, jobMan, remoteLogUri, modelID=None
 
     log.debug('Trying to connect to JobManager')
     try:
-        (username, hostname) = getUserInfo()
+        user = jobUser()
         if modelID:
             # an execution server: may take long the first time (the model's package prepared)
-            status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname, remoteLogUri=remoteLogUri, modelID=modelID, modelVersion=modelVersion)
+            status, jobid, jobport = jobMan.allocateJob(user=user, remoteLogUri=remoteLogUri, modelID=modelID, modelVersion=modelVersion)
         else:
             # signature of allocateJob changed, support both versions
             try:
-                status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname, remoteLogUri=remoteLogUri)
+                status, jobid, jobport = jobMan.allocateJob(user=user, remoteLogUri=remoteLogUri)
             except TypeError:
-                status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname)
+                status, jobid, jobport = jobMan.allocateJob(user=user)
                 log.warning('ModelServerBase.allocateJob failed with remoteLogUri, remote logging disabled.')
         log.info(f'Allocated job, returned record from modelServer: {status},{jobid},{jobport}')
     except modelserverbase.ModelServerNoResourcesException as e:

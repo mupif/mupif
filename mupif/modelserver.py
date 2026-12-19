@@ -475,17 +475,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         :param proc: the job process (None if it was not spawned)
         :param jobID: the job's ID (its nameserver name)
         """
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(2)
-            except subprocess.TimeoutExpired:
-                log.warning(f'{jobID} still running 2 s after SIGTERM, killing it.')
-                proc.kill()
-                try:
-                    proc.wait(2)
-                except subprocess.TimeoutExpired:
-                    log.error(f'{jobID} (pid {proc.pid}) did not end after SIGKILL')
+        self._stopProcess(proc, jobID)
         try:
             # job IDs are unique to this server instance (N@<registered name>), so the entry is the job's
             self.ns._pyroClaimOwnership()
@@ -493,41 +483,82 @@ class ModelServer (modelserverbase.ModelServerBase):
         except Exception:
             log.exception(f'Could not remove {jobID} from the nameserver')
 
-    @Pyro5.api.expose
-    def terminateJob(self, jobID):
+    @staticmethod
+    def _stopProcess(proc, jobID, grace=2.):
         """
-        Terminates the given job, frees the associated recources.
+        Stop a job process: SIGTERM, then SIGKILL if it still runs after *grace* seconds; never raises.
 
-        See :func:`JobManager.terminateJob`
+        :param proc: the job process (:class:`subprocess.Popen` or :class:`multiprocessing.Process`);
+                     None or an ended process: nothing is done
+        :param str jobID: the job's ID, for the log
+        :param float grace: seconds to wait after each signal
+        """
+        if proc is None:
+            return
+        try:
+            if isinstance(proc, multiprocessing.Process):
+                if not proc.is_alive():
+                    return
+                proc.terminate()
+                proc.join(grace)
+                if proc.is_alive():
+                    log.warning(f'{jobID} still running {grace} s after SIGTERM, killing it.')
+                    proc.kill()
+                    proc.join(grace)
+                if proc.is_alive():
+                    log.error(f'{jobID} (pid {proc.pid}) did not end after SIGKILL')
+                return
+            if proc.poll() is not None:
+                return
+            proc.terminate()
+            try:
+                proc.wait(grace)
+            except subprocess.TimeoutExpired:
+                log.warning(f'{jobID} still running {grace} s after SIGTERM, killing it.')
+                proc.kill()
+                try:
+                    proc.wait(grace)
+                except subprocess.TimeoutExpired:
+                    log.error(f'{jobID} (pid {proc.pid}) did not end after SIGKILL')
+        except Exception:
+            log.exception(f'Stopping the process of {jobID} failed')
+
+    @Pyro5.api.expose
+    def terminateJob(self, jobID, user=None):
+        """
+        Terminate an active job of this server and free its slot.
+
+        Only jobs in :attr:`activeJobs` are acted on; any other job ID changes nothing. (The job ID used
+        to be removed from the nameserver first, whatever it was, so any peer could delete any
+        nameserver entry.) The process is stopped first and the slot freed; the job's nameserver entry is
+        removed afterwards, and a failure there (e.g. the nameserver is down) is only logged.
+
+        :param str jobID: the job's ID, as returned by :meth:`allocateJob`
+        :param str user: who asks, in the form given to :meth:`allocateJob` (``user@host``); if it is not
+                         the user the job was allocated for, a warning is logged. This is not
+                         authentication (Pyro has none): it leaves a trace and catches mistakes.
+        :return: :data:`~mupif.modelserverbase.JOBMAN_OK` if the job was terminated,
+                 :data:`~mupif.modelserverbase.JOBMAN_ERR` if there is no such active job
+        :rtype: int
         """
         with self.lock:
-            # unregister the application from ns
+            job = self.activeJobs.pop(jobID, None)
+            if job is None:
+                log.warning(f'terminateJob: {jobID!r} is not an active job of this server; nothing done.')
+                return modelserverbase.JOBMAN_ERR
+            if user is not None and user != job.user:
+                log.warning(f'terminateJob: job {jobID} of {job.user!r} terminated by {user!r}.')
+            self._stopProcess(job.proc, jobID)
+            self.doneJobs[jobID] = job
+            log.debug(f'ModelServer:terminateJob: job {jobID} terminated')
+        try:
+            # job IDs are unique to this server instance (N@<registered name>), so the entry is the job's
             self.ns._pyroClaimOwnership()
             self.ns.remove(jobID)
-            # terminate the process
-            if jobID in self.activeJobs:
-                job = self.activeJobs[jobID]
-                try:
-                    if isinstance(job.proc, multiprocessing.Process):
-                        job.proc.terminate()
-                        job.proc.join(2)
-                        if job.proc.exitcode is None:
-                            log.debug(f'{jobID} still running after 2s timeout, killing.')
-                        job.proc.kill()
-                        # delete entry in the list of active jobs
-                    else:  # subprocess.Popen
-                        job.proc.terminate()
-                        try:
-                            job.proc.wait(2)
-                        except:
-                            log.debug(f'{jobID} still running after 2s timeout, killing.')
-                            job.proc.kill()
-                    log.debug('ModelServer:terminateJob: job %s terminated' % jobID)
-                    self.doneJobs[jobID] = job
-                    del self.activeJobs[jobID]
-                except KeyError:
-                    log.debug('ModelServer:terminateJob: jobID error, job %s already terminated?' % jobID)
-   
+        except Exception:
+            log.exception(f'Could not remove {jobID} from the nameserver')
+        return modelserverbase.JOBMAN_OK
+
     def terminateAllJobs(self):
         """
         Terminates all registered jobs, frees the associated recources.

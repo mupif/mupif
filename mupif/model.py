@@ -382,17 +382,17 @@ class RemoteModel (object):
             self._decoratee = None
         
         if self._jobMan and self._jobID:
+            # once only: terminateJob used to be called again in "finally", with jobID None
+            jobID, self._jobID = self._jobID, None
             try:
-                log.info("RemoteApplication: Terminating jobManager job %s on %s" % (
-                    str(self._jobID), self._jobMan.getNSName()))
-                self._jobMan.terminateJob(self._jobID)
-                self._jobID = None
-            except Exception as e:
-                print(e)
-                self.setMetadata('Status', 'Failed')
-            finally:
-                self._jobMan.terminateJob(self._jobID)
-                self._jobID = None
+                log.info(f'RemoteApplication: Terminating jobManager job {jobID}')
+                try:
+                    self._jobMan.terminateJob(jobID, user=pyroutil.jobUser())
+                except TypeError:
+                    # a model server older than mupif 2.4: terminateJob(jobID) only
+                    self._jobMan.terminateJob(jobID)
+            except Exception:
+                log.exception(f'Terminating job {jobID} failed')
 
     def __del__(self):
         """

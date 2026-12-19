@@ -210,13 +210,14 @@ class ModelServerBase(object):
         return JOBMAN_ERR, None
 
     @Pyro5.api.expose
-    def terminateJob(self, jobID):
+    def terminateJob(self, jobID, user=None):
         """
         Terminates the given job, frees the associated recources.
 
         :param str jobID: jobID
+        :param str user: who asks (``user@host``), for the log of the server
         :return: JOBMAN_OK indicates sucessfull termination, JOBMAN_ERR means internal error
-        :rtype: str
+        :rtype: int
         """
     def terminate(self):
         """

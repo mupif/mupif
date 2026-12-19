@@ -166,6 +166,54 @@ class ModelServer_TestCase(unittest.TestCase):
         retCode2 = self.jobMan.getStatus() 
         self.assertTrue(len(retCode2) == 0)
 
+    def test_terminateJobUnknownLeavesNameserver(self):
+        'terminateJob of an ID which is not an active job of the server changes nothing (it used to remove that nameserver entry).'
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appVictim',workDir=cls.tmp,appClass=testApp.testApp,maxJobs=1)
+        uri=cls.daemon.register(srv)
+        srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName='appVictim',exclusiveDaemon=False)
+        cls.ns.register('victim','PYRO:victim@127.0.0.1:1')
+        try:
+            for jobMan in (srv,Pyro5.api.Proxy(uri)):
+                for jobID in ('victim','1@appVictim'):
+                    self.assertEqual(jobMan.terminateJob(jobID),mp.modelserverbase.JOBMAN_ERR)
+                self.assertEqual(str(cls.ns.lookup('victim')),'PYRO:victim@127.0.0.1:1')
+        finally:
+            cls.ns.remove('victim')
+            cls.daemon.unregister(srv)
+            srv.terminate(force=True)
+
+    def test_terminateJobNameserverDown(self):
+        'With the nameserver unreachable, terminateJob still kills the job and frees its slot.'
+        cls=self.__class__
+        (retCode,jobId,port)=self.jobMan.allocateJob(user='user@host')
+        proc=self.jobMan.activeJobs[jobId].proc
+        ns=self.jobMan.ns
+        dead=Pyro5.api.Proxy(f'PYRO:Pyro.NameServer@127.0.0.1:{availablePort(9300,9399)}')
+        dead._pyroTimeout=2
+        self.jobMan.ns=dead
+        try:
+            with self.assertLogs('mupif.modelserver','ERROR') as logs:
+                self.assertEqual(self.jobMan.terminateJob(jobId),mp.modelserverbase.JOBMAN_OK)
+        finally:
+            self.jobMan.ns=ns
+            cls.ns.remove(jobId)
+        self.assertIn('Could not remove',logs.output[0])
+        self.assertIsNotNone(proc.poll())
+        self.assertIn(jobId,self.jobMan.doneJobs)
+        self.assertEqual(self.jobMan.getNumberOfFreeJobs(),2)
+
+    def test_terminateJobOtherUser(self):
+        'A job terminated by another user than it was allocated for is terminated, with a warning in the log.'
+        (retCode,jobId,port)=self.jobMan.allocateJob(user='alice@host')
+        with self.assertLogs('mupif.modelserver','WARNING') as logs:
+            self.jobMan.terminateJob(jobId,user='bob@host')
+        self.assertTrue(any("of 'alice@host' terminated by 'bob@host'" in l for l in logs.output),logs.output)
+        self.assertEqual(self.jobMan.getStatus(),[])
+        with self.assertNoLogs('mupif.modelserver','WARNING'):
+            (retCode,jobId,port)=self.jobMan.allocateJob(user='alice@host')
+            self.jobMan.terminateJob(jobId,user='alice@host')
+
     def test_terminateAllJobs(self):
         self.assertListEqual(self.jobMan.getStatus(), [])
         (retCode, jobId, port) = self.jobMan.allocateJob(user="user", ticket=None)
@@ -666,3 +714,26 @@ def test_resolveEntrypoint():
         with pytest.raises(ValueError): resolveEntrypoint(bad)
     with pytest.raises(AttributeError): resolveEntrypoint('mupif.tests.testApp:NoSuchClass')
     with pytest.raises(ImportError): resolveEntrypoint('mupif.no_such_module:X')
+
+
+class _FakeModelServer:
+    'Records terminateJob calls; *old*: the signature of servers before mupif 2.4 (no user).'
+    def __init__(self,old=False):
+        self.calls=[]
+        self.old=old
+    def terminateJob(self,jobID,**kw):
+        if self.old and kw: raise TypeError("terminateJob() got an unexpected keyword argument 'user'")
+        self.calls.append((jobID,kw))
+        return mp.modelserverbase.JOBMAN_OK
+
+class _FakeModel:
+    def terminate(self): pass
+
+@pytest.mark.parametrize('old',[False,True])
+def test_remoteModelTerminatesJobOnce(old):
+    'RemoteModel.terminate terminates its job once, saying who asks (it used to call terminateJob again, with jobID None).'
+    srv=_FakeModelServer(old=old)
+    rm=mp.model.RemoteModel(_FakeModel(),jobMan=srv,jobID='1@app')
+    rm.terminate()
+    rm.terminate()
+    assert srv.calls==[('1@app',{} if old else {'user':mp.pyroutil.jobUser()})]
