@@ -82,6 +82,58 @@ class FieldMeta(meta.BaseMeta):
     ValueType: Optional[str]=None
 
 @Pyro5.api.expose
+def hdf5WriteUnitTime(grp, unit, time):
+    '''
+    Store the unit and the time of a field as attributes of its HDF5 group: ``unit`` (string; empty for None),
+    ``time`` (number or array) and ``timeUnit`` (string); no ``time``/``timeUnit`` for no time.
+
+    Plain values are stored, never pickles (which :func:`hdf5ReadUnitTime` would have to unpickle, running code
+    chosen by whoever wrote the file).
+
+    :param h5py.Group grp: the group
+    :param unit: unit of the field's values, or None
+    :param astropy.units.Quantity time: time of the field, or None
+    '''
+    grp.attrs['unit'] = '' if unit is None else Unit(unit).to_string()
+    for k in ('time', 'timeUnit'):
+        if k in grp.attrs: del grp.attrs[k]
+    if time is not None:
+        time = Quantity(time)
+        grp.attrs['time'] = numpy.asarray(time.value, dtype=numpy.float64)
+        grp.attrs['timeUnit'] = time.unit.to_string()
+
+
+def hdf5ReadUnitTime(grp, allowPickle=False):
+    '''
+    Read the unit and the time of a field from its HDF5 group (see :func:`hdf5WriteUnitTime`).
+
+    Files written by mupif before 2.4 store them pickled (opaque data). Unpickling runs code chosen by whoever wrote
+    the file, so such files are refused unless *allowPickle* is set (only for trusted files; re-saving such a field
+    writes the new format).
+
+    :param h5py.Group grp: the group
+    :param bool allowPickle: accept the pickled format
+    :return: (unit or None, time as Quantity or None)
+    :rtype: tuple
+    :raises ValueError: the unit or time is stored pickled, and *allowPickle* is not set
+    '''
+    a = grp.attrs
+    pickled = [k for k in ('unit', 'time') if isinstance(a.get(k), numpy.void)]
+    if pickled and not allowPickle:
+        raise ValueError(f'HDF5 group {grp.name} of {grp.file.filename}: {" and ".join(pickled)} stored pickled (written by mupif before 2.4); unpickling runs code from the file, so it is refused: load it with allowPickle=True only if the file is trusted, and save it again to convert it.')
+
+    def _unpickle(k):
+        b = a[k].tobytes()
+        return None if b == b'' else pickle.loads(b)
+
+    if 'unit' in pickled: unit = _unpickle('unit')
+    else: unit = None if (u := a.get('unit', '')) == '' else Unit(u)
+    if 'time' in pickled: time = _unpickle('time')
+    elif 'time' in a: time = Quantity(a['time'], Unit(a.get('timeUnit', '')))
+    else: time = None
+    return unit, time
+
+
 class FieldBase(mupifquantity.MupifQuantity):
     fieldID: DataID
     time: Quantity = 0*Unit('s')
@@ -691,11 +743,7 @@ class Field(FieldBase,HeavyConvertible):
             fieldGrp['mesh'] = meshLink
         fieldGrp.attrs['fieldID'] = self.fieldID.name
         fieldGrp.attrs['valueType'] = self.valueType
-        # string/bytes may not contain NULL when stored as string in HDF5
-        # see http://docs.h5py.org/en/2.3/strings.html
-        # that's why we cast to opaque type "void" and uncast using tostring before unpickling
-        fieldGrp.attrs['unit'] = numpy.void(pickle.dumps(self.getUnit(), protocol=0))
-        fieldGrp.attrs['time'] = numpy.void(pickle.dumps(self.time, protocol=0))
+        hdf5WriteUnitTime(fieldGrp, self.getUnit(), self.time)
         if self.fieldType == FieldType.FT_vertexBased:
             val = numpy.empty(shape=(self.getMesh().getNumberOfVertices(), self.getRecordSize()), dtype=numpy.float64)
             for vert in range(self.getMesh().getNumberOfVertices()):
@@ -737,7 +785,20 @@ class Field(FieldBase,HeavyConvertible):
         fieldGrp[subGrp].attrs['unit'] = str(self.getUnit())
 
     @staticmethod
-    def makeFromHdf5_groups(*, fieldGrp, meshGrp=None, meshCache=None, heavy=False, h5own=False):
+    def makeFromHdf5_groups(*, fieldGrp, meshGrp=None, meshCache=None, heavy=False, h5own=False, allowPickle=False):
+        '''
+        Restore a field from HDF5 groups written by :meth:`toHdf5Group`.
+
+        :param h5py.Group fieldGrp: group of the field
+        :param h5py.Group meshGrp: group of its mesh; None to follow the field's ``mesh`` link
+        :param dict meshCache: meshes already restored, by their HDF5 path (filled by this call)
+        :param bool heavy: refer to the values in the file instead of reading them
+        :param bool h5own: the values refer to the file by its path (the field opens it), see :class:`Hdf5OwningRefQuantity`
+        :param bool allowPickle: accept unit and time stored pickled, as written by mupif before 2.4 (see
+            :func:`hdf5ReadUnitTime`); only for trusted files
+        :return: the field
+        :rtype: Field
+        '''
         import h5py
         f=fieldGrp
         if 'vertex_values' in f:
@@ -746,14 +807,8 @@ class Field(FieldBase,HeavyConvertible):
             fieldType, valDs = FieldType.FT_cellBased, f['cell_values']
         else:
             raise ValueError("HDF5/mupif format error: unable to determine field type.")
-        fieldID, valueType, unit, time = DataID(f.attrs['fieldID']), f.attrs['valueType'], f.attrs['unit'].tobytes(), f.attrs['time'].tobytes()
-        if unit == '':
-            unit = None  # special case, handled at saving time
-        else: unit = pickle.loads(unit)
-        if time == '':
-            time = None  # special case, handled at saving time
-        else:
-            time = pickle.loads(time)
+        fieldID, valueType = DataID(f.attrs['fieldID']), f.attrs['valueType']
+        unit, time = hdf5ReadUnitTime(f, allowPickle=allowPickle)
         if meshGrp is not None:
             # creates HeavyUnstructuredMesh if that is the meshGrp storage format
             m = mesh.Mesh.makeFromHdf5group(meshGrp)
@@ -783,10 +838,11 @@ class Field(FieldBase,HeavyConvertible):
                 quantity.openData()
             else:
                 quantity = Hdf5RefQuantity(dataset=valDs)
-        return Field(mesh=m, fieldID=fieldID, quantity=quantity, time=time, valueType=valueType, fieldType=fieldType)
+        # no time stored: the field's default time
+        return Field(mesh=m, fieldID=fieldID, quantity=quantity, valueType=valueType, fieldType=fieldType, **({} if time is None else dict(time=time)))
 
     @staticmethod
-    def makeFromHdf5(*, fileName: str = None, group: str = 'component1/part1', h5group=None, indices: typing.Optional[typing.List[int]] = None, heavy=False,h5own=False):
+    def makeFromHdf5(*, fileName: str = None, group: str = 'component1/part1', h5group=None, indices: typing.Optional[typing.List[int]] = None, heavy=False,h5own=False,allowPickle=False):
         """
         Restore Fields from HDF5 file.
 
@@ -795,6 +851,9 @@ class Field(FieldBase,HeavyConvertible):
         :return: list of new :obj:`Field` instances
         :param h5group:
         :param indices:
+        :param bool allowPickle: accept unit and time stored pickled, as in files written by mupif before 2.4;
+            unpickling runs code chosen by whoever wrote the file, so only use it for trusted files (see
+            :func:`hdf5ReadUnitTime`)
         :rtype: [Field,Field,...]
 
         .. note:: This method has not been tested yet.
@@ -822,7 +881,7 @@ class Field(FieldBase,HeavyConvertible):
         # construct all fields as mupif objects
         ret = []
         for f in fieldObjs:
-            ret.append(Field.makeFromHdf5_groups(fieldGrp=f, meshGrp=None, meshCache=meshes, heavy=heavy, h5own=h5own))
+            ret.append(Field.makeFromHdf5_groups(fieldGrp=f, meshGrp=None, meshCache=meshes, heavy=heavy, h5own=h5own, allowPickle=allowPickle))
         if fileName is not None:
             hdf.close()  # necessary for windows
         return ret

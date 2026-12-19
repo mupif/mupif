@@ -1,5 +1,5 @@
 from .data import Data
-from .field import Field, FieldType
+from .field import Field, FieldType, hdf5ReadUnitTime
 from .units import Quantity
 from .heavydata import HeavyDataBase
 from .mesh import UnstructuredMesh
@@ -8,7 +8,6 @@ from .mupifquantity import ValueType
 import pydantic
 import astropy.units as au
 import typing
-import pickle
 import Pyro5.api
 import numpy as np
 import os.path
@@ -113,13 +112,21 @@ class SingleFileTemporalField(TemporalField,HeavyDataBase):
         self.openData(mode=self.mode)
         return self
     def __exit__(self, exc_type, exc_value, traceback): self.closeData()
-    def openData(self,mode=typing.Optional[HeavyDataBase.ModeChoice]):
+    def openData(self,mode: typing.Optional[HeavyDataBase.ModeChoice]=None,allowPickle: bool=False):
+        '''
+        Open the HDF5 file and read the times of the fields it contains.
+
+        :param mode: mode to open the file in (see :class:`HeavyDataBase`); None for :attr:`mode`
+        :param bool allowPickle: accept times stored pickled, as in files written by mupif before 2.4; unpickling runs
+            code chosen by whoever wrote the file, so only use it for trusted files (see :func:`field.hdf5ReadUnitTime`)
+        :raises ValueError: a time is stored pickled and *allowPickle* is not set
+        '''
         self.openStorage(mode=mode)
         if 'fields' in self._h5obj:
             for f in self._h5obj['fields']:
                 grp=self._h5obj['fields'][f]
-                print(f'{grp.name=}')
-                self.fieldMeta.append({'time':pickle.loads(grp.attrs['time'].tobytes()),'loc':{'field':grp.name,'mesh':grp.name+'/mesh'}})
+                time=hdf5ReadUnitTime(grp,allowPickle=allowPickle)[1]
+                self.fieldMeta.append({'time':time,'loc':{'field':grp.name,'mesh':grp.name+'/mesh'}})
     def writeXdmf(self,xdmf=None,timeUnit=au.s):
         self._ensureData()
         from pathlib import Path
