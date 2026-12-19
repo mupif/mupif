@@ -5,7 +5,13 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import getpass
 import logging
+import ssl
 log = logging.getLogger()
+
+
+def _imapQuote(s):
+    """Return *s* as an IMAP quoted string (a search argument which stays one argument, whatever it contains)."""
+    return '"' + str(s).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
 class OperatorInteraction:
@@ -37,6 +43,11 @@ class OperatorInteraction:
 class OperatorEMailInteraction(OperatorInteraction):
     """
     Derived class implementing different communication channels.
+
+    Connections with SSL/TLS verify the server's certificate and host name (the system's trusted certificates,
+    :func:`ssl.create_default_context`). The operator's response is the first message in the inbox whose subject
+    contains the workflow and job IDs; e-mail senders are not authenticated, so anyone who can send to that inbox
+    can answer in the operator's place.
     """
 
     def __init__(self, From, To, smtpHost, smtpUser='', smtpPsswd='', smtpSSL=False, smtpTLS=False, smtpPort=25, imapHost='', imapUser='', imapPsswd='', imapPort=993, imapSSL=True):
@@ -82,13 +93,14 @@ class OperatorEMailInteraction(OperatorInteraction):
         :param: str msgBody: message from operator. The message should contain an empty dictionary entry which should be filled
         """
         log.info("Sending email to an operator using %s:%d" % (self.smtp_server, self.smtp_serverPort))
+        # certificates verified (without a context, they were not: anyone on the way could read the password)
         if self.smtp_sslMode:
-            server = smtplib.SMTP_SSL(self.smtp_server, self.smtp_serverPort)
+            server = smtplib.SMTP_SSL(self.smtp_server, self.smtp_serverPort, context=ssl.create_default_context())
         else:
             server = smtplib.SMTP(self.smtp_server, self.smtp_serverPort)
         
         if self.smtp_tlsMode:
-            server.starttls()
+            server.starttls(context=ssl.create_default_context())
             # re-identify ourselves as an encrypted connection
             server.ehlo()
         # server.set_debuglevel(1)
@@ -121,7 +133,7 @@ class OperatorEMailInteraction(OperatorInteraction):
         log.info("Checking Imap4 server %s on port %s" % (self.imap_server, self.imap_serverPort))
         textBody = ''
         if self.imap_sslMode:
-            server = imaplib.IMAP4_SSL(self.imap_server, self.imap_serverPort)
+            server = imaplib.IMAP4_SSL(self.imap_server, self.imap_serverPort, ssl_context=ssl.create_default_context())
         else:
             server = imaplib.IMAP4(self.imap_server, self.imap_serverPort)
             
@@ -133,16 +145,18 @@ class OperatorEMailInteraction(OperatorInteraction):
         try:
             server.login(self.imap_username, psswd)
         except Exception as e:
-            log.info("Imap4 login failed with username %s and %s ", self.imap_username, psswd)
+            # never the password (it used to be logged)
+            log.info("Imap4 login failed with username %s", self.imap_username)
             log.exception(e)
             return False, textBody
         log.info("Imap4 login OK")
     
         server.select('INBOX')
 
-        criteria = "Subject %s" % (workflowID+jobID)
-        log.info("Searching for message with %s" % criteria)
-        typ, data = server.search(None, criteria)
+        # quoted: the IDs stay one search argument (unquoted, a space or a search keyword in them changed the search)
+        subject = _imapQuote(workflowID+jobID)
+        log.info("Searching for message with subject %s" % subject)
+        typ, data = server.search(None, 'SUBJECT', subject)
         uids = data[0].split()
         log.info("Found %d messages as %s, taking only the first one" % (len(uids), uids))
         
