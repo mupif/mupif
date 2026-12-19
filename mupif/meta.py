@@ -54,7 +54,7 @@ class BaseMeta(baredata.BareData,extra='allow'):
 
 @pydantic.validate_call
 def _setOptionalField(obj: Any, field: str, kw: Any):
-    if getattr(obj,field) is not None: raise RuntimeError('{obj}.{field}: must be None ({obj.field=})')
+    if getattr(obj,field) is not None: raise RuntimeError(f'{obj}.{field}: must be None (it is {getattr(obj, field)!r})')
     model_fields=type(obj).model_fields
     if field in model_fields:
         # dump to dict so that we can re-validate using the class prescribed in the model

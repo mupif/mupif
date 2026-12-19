@@ -42,7 +42,7 @@ class TemporalField(Data):
         return [md['time'] for md in self.fieldMeta]
     def timeMetadata(self, time, epsTime=0.0*au.s) -> dict:
         mmd=[md for md in self.fieldMeta if np.abs(md['time']-time)<=epsTime]
-        if len(mmd)>=2: raise ValueError('Ambiguous time specification {time} with given eps={eps} ({len(mmd)} fields matching).')
+        if len(mmd)>=2: raise ValueError(f'Ambiguous time specification {time} with given eps={epsTime} ({len(mmd)} fields matching).')
         assert len(mmd)<2
         if len(mmd)==1: return mmd[0]
         return None

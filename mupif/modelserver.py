@@ -323,7 +323,7 @@ class ModelServer (modelserverbase.ModelServerBase):
                 assert code is not None
                 log.debug(f'Job {jobId} already finished, exit status {code}.')
                 if code != 0:
-                    log.error('Job {jobID} has non-zero exit status {code}')
+                    log.error(f'Job {jobId} has non-zero exit status {code}')
                 dead.append(jobId)
             for d in dead:
                 self.doneJobs[d] = self.activeJobs[d]
@@ -332,7 +332,7 @@ class ModelServer (modelserverbase.ModelServerBase):
             for jobId, job in self.activeJobs.items():
                 alive = time.time()-job.starttime
                 if alive > job.timeout > 0:
-                    log.error('Job {jobId}: alive for {alive} < timeout {timeout}: terminating.')
+                    log.error(f'Job {jobId}: alive for {alive:.0f} s, more than its timeout {job.timeout} s: terminating.')
                     # don't call terminateJob directly: self.lock would deadlock
                     # instead terminate the process, this will be picked up above in later
                     self._signalJob(job.proc, signal.SIGTERM)

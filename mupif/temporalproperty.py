@@ -23,7 +23,7 @@ class TemporalProperty(Property, DbDictable):
         try:
             self.times.to('s')  # raise exception if not time dimension
         except Exception as e:
-            raise ValueError('times does not have time units? ({e.message})')
+            raise ValueError(f'times does not have time units? ({e})') from e
 
     def _check_consistency(self):
         if np.any(self.times.shape[0] != self.quantity.shape[0]):

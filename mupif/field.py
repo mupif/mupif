@@ -1010,7 +1010,7 @@ class Field(FieldBase,HeavyConvertible):
             return ret
         elif isinstance(dta,vtk.vtkUnstructuredGrid):
             raise ValueError('Reading UnstructuredMesh via VTK is not supported; use makeFromMeshioMesh instead.')
-        else: raise ValueError('Unhandled VTK type "{dta.__class__}".')
+        else: raise ValueError(f'Unhandled VTK type "{dta.__class__}".')
 
     def _sum(self, other, sign1, sign2):
         """

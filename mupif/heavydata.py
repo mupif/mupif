@@ -72,7 +72,7 @@ class Hdf5RefQuantity(RefQuantity):
 
         def __setitem__(self, row: int, q: units.Quantity):
             if not isinstance(q, units.Quantity):
-                raise ValueError('quantity must be an instance of mupif.units.Quantity (not a {q.__class__.__name__})')
+                raise ValueError(f'quantity must be an instance of mupif.units.Quantity (not a {q.__class__.__name__})')
             self.refq.dataset[row] = q.to(self.refq.dataset.attrs['unit'])
 
     # def checkValue(self):
@@ -259,7 +259,7 @@ class HeavyDataBase(Data):
             if self._h5obj and self._h5obj.mode != 'r':
                 raise RuntimeError(f'HDF5 file {self.h5path} open for writing (must be closed or read-only).')
             fd, h5path_new = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp', text=False)
-            log.info('Using new temporary file {self.h5path}')
+            log.info(f'Using new temporary file {self.h5path}')
             import shutil
             shutil.copy(self.h5path, h5path_new)
             self.h5path = h5path_new
