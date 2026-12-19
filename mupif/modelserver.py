@@ -194,14 +194,11 @@ class ModelServer (modelserverbase.ModelServerBase):
         else:
             self.modelMetadata = {}
 
-        threading.Thread(target=self._childMonitorLoop, daemon=True).start()
+        #: set by :meth:`terminate`: the job monitor (:meth:`_childMonitorLoop`) ends
+        self._monitorStop = threading.Event()
+        threading.Thread(target=self._childMonitorLoop, daemon=True, name=f'job-monitor:{appName}').start()
 
         log.debug('ModelServer: initialization done for application name %s' % self.applicationName)
-
-    def __del__(self):
-        # will cause the child monitoring thread to exit gracefully within 1 second
-        # (or it dies with the main process, if that comes sooner)
-        self._childMonitorFlag = False
 
     def runServer(self):
         return pyroutil.runJobManagerServer(jobman=self, ns=self.ns)
@@ -341,10 +338,18 @@ class ModelServer (modelserverbase.ModelServerBase):
                     self._signalJob(job.proc, signal.SIGTERM)
 
     def _childMonitorLoop(self):
-        self._childMonitorFlag = True
-        while self._childMonitorFlag:
-            time.sleep(1)
-            self._updateActiveJobs()
+        """
+        Every second, take note of jobs that ended and terminate those over their timeout (:meth:`_updateActiveJobs`),
+        until :attr:`_monitorStop` is set by :meth:`terminate`.
+
+        (It used to be stopped by ``__del__``, which was never called: the thread itself refers to the server. Every
+        server ever created kept its monitor thread.)
+        """
+        while not self._monitorStop.wait(1):
+            try:
+                self._updateActiveJobs()
+            except Exception:
+                log.exception('Checking the jobs failed')
 
     @Pyro5.api.expose
     def getNumberOfFreeJobs(self):
@@ -509,7 +514,6 @@ class ModelServer (modelserverbase.ModelServerBase):
             argsFileName = os.path.join(targetWorkDir, ModelServer.SpawnedProcessArgs.fileName)
             args.toFile(argsFileName)
             jobLogName = targetWorkDir+'/_mupif_job.log'
-            jobLog = open(jobLogName, 'w')
             log.info(f'Logging into {jobLogName} (+ {remoteLogUri} remotely)')
             base = dict(os.environ)
             # this will redirect logs the moment mupif is imported on the remote side
@@ -529,20 +533,25 @@ class ModelServer (modelserverbase.ModelServerBase):
             # in a session (process group) of its own, so that the processes the job starts (a solver ...) are
             # terminated with it (see _signalJob); they used to be left running
             group = os.name == 'posix'
-            proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env, start_new_session=group)
+            # the job writes into the log; the server's descriptor is closed at once (it used to stay open, one per job)
+            with open(jobLogName, 'w') as jobLog:
+                proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env, start_new_session=group)
             proc._mupifGroup = group
             t0 = time.time()
             tMax = self.jobStartTimeout
             while time.time()-t0 < tMax:
                 if os.path.exists(args.uriFileName):
-                    uri = open(args.uriFileName, 'r').read()
+                    with open(args.uriFileName, 'r') as f:
+                        uri = f.read()
                     os.remove(args.uriFileName)
                     break
                 else:
                     time.sleep(.1)
             else:
-                log.error('This is the subprocess log file contents: \n'+open(jobLogName, 'r').read())
-                raise RuntimeError(f'Timeout waiting {tMax}s for URI from spawned process'+(f' (process died meanwhile with exit status {proc.returncode})' if proc.poll() else '')+'. The process log inline follows:\n'+open(jobLogName, 'r').read())
+                with open(jobLogName, 'r') as f:
+                    jobLogText = f.read()
+                log.error('This is the subprocess log file contents: \n'+jobLogText)
+                raise RuntimeError(f'Timeout waiting {tMax}s for URI from spawned process'+(f' (process died meanwhile with exit status {proc.returncode})' if proc.poll() else '')+'. The process log inline follows:\n'+jobLogText)
 
             log.info('Received URI: %s' % uri)
             jobPort = int(uri.split(':')[-1])
@@ -692,13 +701,18 @@ class ModelServer (modelserverbase.ModelServerBase):
 
     def terminate(self, force=False):
         """
-        Terminates job manager itself.
+        Terminates job manager itself: its jobs (with *force*), its job monitor, its nameserver entry, its daemon (if
+        exclusive).
+
+        :param bool force: terminate the active jobs; without it, a server with active jobs is not terminated (it
+            only stops accepting jobs) and RuntimeError is raised
         """
         self._updateActiveJobs()
         self.acceptingJobs = False
         log.info('No more jobs will be accepted.')
         if not force and self.activeJobs:
             raise RuntimeError(f'There are {len(self.activeJobs)} active jobs; call terminate(force=True) to kill them.')
+        self._monitorStop.set()
         nsName = self.getNSName()
         # stop watching the registration first, or it would register the server again
         if getattr(self, '_nsWatchStop', None) is not None:

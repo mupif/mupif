@@ -440,6 +440,27 @@ class ModelServer_TestCase(unittest.TestCase):
             if pid and psutil.pid_exists(pid): psutil.Process(pid).kill()
             srv.terminate(force=True)
 
+    def test_noLeaks(self):
+        'Allocating jobs does not leak file descriptors (the job log stayed open in the server); terminate ends the job monitor thread (it was never stopped).'
+        import psutil, threading
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appLeak',workDir=cls.tmp,appClass=testApp.testApp,maxJobs=1)
+        me=psutil.Process()
+        def monitors(): return [t for t in threading.enumerate() if t.name=='job-monitor:appLeak']
+        try:
+            self.assertEqual(len(monitors()),1)
+            fds=[]
+            for i in range(12):
+                (retCode,jobId,port)=srv.allocateJob(user='user')
+                srv.terminateJob(jobId)
+                fds.append(me.num_fds())
+            # after warming up (Pyro connections ...), the count stays
+            self.assertLessEqual(fds[-1],fds[2],fds)
+        finally:
+            srv.terminate(force=True)
+        for t in monitors(): t.join(3)
+        self.assertEqual(monitors(),[])
+
     def test_timeout(self):
         cls=self.__class__
         jobManTime=mp.ModelServer(ns=cls.ns,appName='appTimeout',workDir=cls.tmp,appClass=TimeoutModel,maxJobs=1)

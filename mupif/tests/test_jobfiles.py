@@ -64,7 +64,7 @@ def env(tmp_path_factory):
     os.symlink(outside, os.path.join(active, 'link'))
     yield dict(tmp=tmp, daemon=daemon, srv=srv, remote=Pyro5.api.Proxy(uri), outside=outside, done=done, active=active)
     srv.activeJobs.clear()
-    srv._childMonitorFlag = False
+    srv._monitorStop.set()
     daemon.shutdown()
 
 
