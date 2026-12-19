@@ -138,7 +138,7 @@ def test_model_server_gives_launcher_job_env_and_work_dir(tmp_path):
         srv._allocateJob('user', remoteLogUri='PYRO:log@h:1', spec=ModelServer.JobSpec(appClass=testApp.testApp, launcher=srv.launcher))
     jobID = seen['env']['MUPIF_LOG_PROCESSNAME']
     assert re.fullmatch(r'1-[0-9a-f]{8}@rec', jobID)
-    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': 'DEBUG', 'MUPIF_LOG_PROCESSNAME': jobID}
+    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': os.environ.get('MUPIF_LOG_LEVEL', 'INFO'), 'MUPIF_LOG_PROCESSNAME': jobID}
     assert seen['workDir'] == srv.getJobWorkDir(jobID)
 
 

@@ -4,6 +4,7 @@ Tests of remote logging (:mod:`mupif.pyrolog`): records travel as dictionaries o
 '''
 import logging
 import pickle
+import time
 import threading
 
 import pytest
@@ -60,6 +61,7 @@ def test_roundTrip(receiver):
         except ZeroDivisionError: sender.exception('failed %s of %d', 'step', 3)
     finally:
         sender.removeHandler(handler)
+        handler.close()  # sends what is queued
     [rec] = tail.buf
     assert rec.getMessage() == 'failed step of 3'
     assert rec.levelname == 'ERROR' and rec.name == 'test-pyrolog-sender'
@@ -114,3 +116,72 @@ def test_monitorReadsTail(receiver):
     tail.emit(logging.makeLogRecord({'msg': 'model started', 'levelname': 'INFO', 'levelno': 20, 'filename': 'm.py', 'lineno': 7}))
     [line] = monitor._query_job_log(uri, 10, 5)
     assert line.endswith('INFO m.py:7 model started')
+
+
+def test_unreachableReceiverDoesNotSlowLogging():
+    '''With the receiver gone, logging does not wait: 1000 calls take under 1 s (each waited for the Pyro timeout).'''
+    from mupif.tests.test_modelserver import availablePort
+    sender = logging.getLogger('test-pyrolog-gone')
+    sender.propagate = False
+    handler = pyrolog.PyroLogHandler(uri=f'PYRO:gone@127.0.0.1:{availablePort(9600, 9699)}')
+    handler.flushTimeout = 0.5
+    sender.addHandler(handler)
+    try:
+        t0 = time.time()
+        for i in range(1000):
+            sender.warning('record %d', i)
+        assert time.time() - t0 < 1
+    finally:
+        sender.removeHandler(handler)
+        handler.close()
+    assert handler.dropped > 0
+
+
+def test_droppedRecordsReported(receiver):
+    '''Records dropped (queue full) are counted, and reported to the receiver with the next record sent.'''
+    uri, tail = receiver
+    handler = pyrolog.PyroLogHandler(uri=uri)
+    handler._drop(7)
+    sender = logging.getLogger('test-pyrolog-dropped')
+    sender.propagate = False
+    sender.addHandler(handler)
+    try:
+        sender.warning('after the gap')
+    finally:
+        sender.removeHandler(handler)
+        handler.close()
+    msgs = [r.getMessage() for r in tail.buf]
+    assert msgs == ['7 log records were not sent (the receiver did not answer, or too many records)', 'after the gap']
+
+
+@Pyro5.api.expose
+class SlowReceiver:
+    'A receiver taking 50 ms per record (a busy workflow, a slow network).'
+    def __init__(self): self.n = 0
+    def handleRecord(self, d):
+        time.sleep(0.05)
+        self.n += 1
+
+
+def test_slowReceiverDoesNotSlowLogging():
+    '''Logging does not wait for a slow receiver: 100 calls take well under the 5 s the receiver needs (they took that long).'''
+    import threading
+    daemon = Pyro5.api.Daemon(host='127.0.0.1')
+    rx = SlowReceiver()
+    uri = daemon.register(rx)
+    threading.Thread(target=daemon.requestLoop, daemon=True).start()
+    sender = logging.getLogger('test-pyrolog-slow')
+    sender.propagate = False
+    handler = pyrolog.PyroLogHandler(uri=str(uri))
+    handler.flushTimeout = 0.2
+    sender.addHandler(handler)
+    try:
+        t0 = time.time()
+        for i in range(100):
+            sender.warning('record %d', i)
+        assert time.time() - t0 < 0.5
+    finally:
+        sender.removeHandler(handler)
+        handler.close()
+        daemon.shutdown()
+    assert 0 < rx.n < 100  # it got some, the rest is still queued

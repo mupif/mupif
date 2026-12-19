@@ -4,6 +4,7 @@ import Pyro5.api
 import sys
 import time
 import threading
+import queue
 import itertools
 import collections
 
@@ -62,7 +63,7 @@ def recordFromDict(d):
     return logging.makeLogRecord(clean)
 
 
-class PyroLogHandler(logging.StreamHandler):
+class PyroLogHandler(logging.Handler):
     """
     Handler which sends records over Pyro; there is no formatting happening on this side of the logger,
     it only sends the record's attributes (see :func:`recordToDict`) over to the PyroLogReceiver side, which
@@ -70,28 +71,113 @@ class PyroLogHandler(logging.StreamHandler):
 
     The handler should be set up automatically when MUPIF_LOG_PYRO is set.
 
+    Records are sent by a thread of the handler: logging never waits for the network. (Each record used to be sent
+    in the logging call itself, so a slow or vanished receiver -- the workflow ended, its machine unreachable --
+    slowed every log call of the model down, by the Pyro timeout.) Records wait in a queue of :attr:`queueSize`; when
+    it is full, or while the receiver does not answer, records are dropped. After a failed send the receiver is
+    tried again after a pause, doubled after each failure up to :attr:`maxBackoff` seconds; the number of dropped
+    records is then reported in a warning. :meth:`flush` (called by :func:`logging.shutdown` at exit) waits a while
+    for the queue to be sent.
+
     The *tag* is currently unused, but something similar should be used (and added to the formatter on
     the remote side) so that records are identified with their originating machine and model.
+
+    :param str uri: URI of the :class:`PyroLogReceiver`
     """
+    #: records waiting to be sent, at most
+    queueSize = 10000
+    #: seconds a send may take
+    sendTimeout = 5.
+    #: longest pause between tries of a receiver which does not answer (seconds)
+    maxBackoff = 60.
+    #: seconds :meth:`flush` waits for the queue to be sent
+    flushTimeout = 5.
+
     def __init__(self, *, uri):
-        self.uri = uri
-        self.remoteLog = Pyro5.api.Proxy(uri)
-        self.lock = threading.Lock()
         super().__init__()
+        self.uri = uri
+        self._queue = queue.Queue(maxsize=self.queueSize)
+        #: records dropped since the last report
+        self.dropped = 0
+        self._droppedLock = threading.Lock()
+        self._closed = threading.Event()
+        self._sender = threading.Thread(target=self._send, daemon=True, name=f'pyrolog-sender:{uri}')
+        self._sender.start()
+
+    def _drop(self, n=1):
+        with self._droppedLock:
+            self.dropped += n
 
     def emit(self, record):
         '''
-        Send the record to the receiver, as a dictionary of its attributes (see :func:`recordToDict`).
+        Queue the record for sending, as a dictionary of its attributes (see :func:`recordToDict`); never waits.
+
+        Records logged by the sending thread itself (e.g. by Pyro) are not sent.
 
         :param logging.LogRecord record: the record
         '''
+        if record.thread == self._sender.ident:
+            return
         try:
-            d = recordToDict(record)
-            with self.lock:
-                self.remoteLog._pyroClaimOwnership()
-                self.remoteLog.handleRecord(d)
+            self._queue.put_nowait(recordToDict(record))
+        except queue.Full:
+            self._drop()
         except Exception:
             self.handleError(record)
+
+    def _send(self):
+        """The sending thread: sends queued records, pausing after failures (see the class documentation)."""
+        proxy = None
+        backoff, retryAt = 0., 0.
+        while True:
+            d = self._queue.get()
+            try:
+                if d is None:
+                    return
+                if time.monotonic() < retryAt:
+                    self._drop()
+                    continue
+                dropped = 0
+                try:
+                    if proxy is None:
+                        proxy = Pyro5.api.Proxy(self.uri)
+                        proxy._pyroTimeout = self.sendTimeout
+                    with self._droppedLock:
+                        dropped, self.dropped = self.dropped, 0
+                    if dropped:
+                        proxy.handleRecord(recordToDict(logging.makeLogRecord({
+                            'name': __name__, 'levelno': logging.WARNING, 'levelname': 'WARNING',
+                            'msg': f'{dropped} log records were not sent (the receiver did not answer, or too many records)'})))
+                    proxy.handleRecord(d)
+                    backoff = 0.
+                except Exception as e:
+                    self._drop(1 + dropped)
+                    if backoff == 0.:
+                        sys.stderr.write(f'Remote log receiver {self.uri} unreachable ({e}); records are dropped meanwhile\n')
+                    backoff = min(max(2 * backoff, 1.), self.maxBackoff)
+                    retryAt = time.monotonic() + backoff
+                    if proxy is not None:
+                        proxy._pyroRelease()
+                    proxy = None
+            finally:
+                self._queue.task_done()
+
+    def flush(self):
+        """Wait (at most :attr:`flushTimeout` seconds) until the queued records are sent or dropped."""
+        t0 = time.monotonic()
+        while self._queue.unfinished_tasks and time.monotonic() - t0 < self.flushTimeout and self._sender.is_alive():
+            time.sleep(0.01)
+
+    def close(self):
+        """Send what is queued (see :meth:`flush`), then stop the sending thread."""
+        if not self._closed.is_set():
+            self._closed.set()
+            self.flush()
+            try:
+                self._queue.put_nowait(None)
+            except queue.Full:
+                pass
+        super().close()
 
 
 @Pyro5.api.expose

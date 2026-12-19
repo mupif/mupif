@@ -519,8 +519,9 @@ class ModelServer (modelserverbase.ModelServerBase):
             # this will redirect logs the moment mupif is imported on the remote side
             if remoteLogUri:
                 base['MUPIF_LOG_PYRO'] = remoteLogUri
-            # to be tuned?
-            base['MUPIF_LOG_LEVEL'] = 'DEBUG'
+            # INFO unless the server's environment says otherwise (DEBUG used to be forced: every Pyro message of
+            # the model was logged, and sent to the workflow)
+            base.setdefault('MUPIF_LOG_LEVEL', 'INFO')
             base['MUPIF_LOG_PROCESSNAME'] = f'{jobID}'
             # the launcher chooses the interpreter and its environment (the server's own one by
             # default, see mupif.launcher.LocalPythonLauncher, which also puts the server's
