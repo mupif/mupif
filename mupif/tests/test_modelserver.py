@@ -74,6 +74,16 @@ class HangingMetadataModel(mp.Model):
         if key=='Timeout' and os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appHang'): time.sleep(30)
         return super().getMetadata(key,*args,**kw)
 
+@Pyro5.api.expose
+class SpawningModel(mp.Model):
+    'A model whose job starts "sleep 1000" (as a solver run by a model), writing its pid to child.pid in the job directory.'
+    def __init__(self,metadata=None):
+        super().__init__()
+        import os, subprocess
+        if os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appSpawn'):
+            child=subprocess.Popen(['sleep','1000'])
+            open('child.pid','w').write(str(child.pid))
+
 def jobProcesses(server):
     'Running job processes of the model server registered as *server* (told by MUPIF_LOG_PROCESSNAME, the job ID "...@<server>", in their environment: the command line has no job ID).'
     import psutil
@@ -411,6 +421,24 @@ class ModelServer_TestCase(unittest.TestCase):
                 srv.terminate(force=True)
         self.assertNotEqual(jobIDs[0],jobIDs[1])
         self.assertEqual(sorted(os.listdir(work)),sorted(jobIDs))
+
+    @pytest.mark.skipif(os.name!='posix',reason='process groups are POSIX')
+    def test_terminateJobKillsWhatItStarted(self):
+        'terminateJob ends the processes the job started too (they used to run on).'
+        import psutil
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appSpawn',workDir=cls.tmp,appClass=SpawningModel,maxJobs=1)
+        pid=None
+        try:
+            (retCode,jobId,port)=srv.allocateJob(user='user')
+            pid=int(open(os.path.join(srv.getJobWorkDir(jobId),'child.pid')).read())
+            self.assertTrue(psutil.pid_exists(pid))
+            srv.terminateJob(jobId)
+            gone,alive=psutil.wait_procs([psutil.Process(pid)],timeout=3) if psutil.pid_exists(pid) else ([],[])
+            self.assertEqual(alive,[])
+        finally:
+            if pid and psutil.pid_exists(pid): psutil.Process(pid).kill()
+            srv.terminate(force=True)
 
     def test_timeout(self):
         cls=self.__class__

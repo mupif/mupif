@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import threading
+import signal
 import subprocess
 import multiprocessing
 import time as timeTime
@@ -337,7 +338,7 @@ class ModelServer (modelserverbase.ModelServerBase):
                     log.error('Job {jobId}: alive for {alive} < timeout {timeout}: terminating.')
                     # don't call terminateJob directly: self.lock would deadlock
                     # instead terminate the process, this will be picked up above in later
-                    job.proc.terminate()
+                    self._signalJob(job.proc, signal.SIGTERM)
 
     def _childMonitorLoop(self):
         self._childMonitorFlag = True
@@ -525,7 +526,11 @@ class ModelServer (modelserverbase.ModelServerBase):
             env = launcher.env(base)
             cmd = launcher.command(['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', argsFileName], workDir=targetWorkDir)
             log.debug(f'Starting job {jobID} with launcher {launcher.describe()}')
-            proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env)
+            # in a session (process group) of its own, so that the processes the job starts (a solver ...) are
+            # terminated with it (see _signalJob); they used to be left running
+            group = os.name == 'posix'
+            proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env, start_new_session=group)
+            proc._mupifGroup = group
             t0 = time.time()
             tMax = self.jobStartTimeout
             while time.time()-t0 < tMax:
@@ -576,9 +581,29 @@ class ModelServer (modelserverbase.ModelServerBase):
             log.exception(f'Could not remove {jobID} from the nameserver')
 
     @staticmethod
+    def _signalJob(proc, sig):
+        """
+        Send *sig* to a job: to its whole process group if it has one of its own (POSIX, see :meth:`_startJob`),
+        else to its process (if it still runs).
+
+        :param subprocess.Popen proc: the job process
+        :param sig: ``signal.SIGTERM`` or ``signal.SIGKILL``
+        """
+        if getattr(proc, '_mupifGroup', False):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                pass  # nothing of the group is left
+        elif proc.poll() is None:
+            proc.kill() if sig == getattr(signal, 'SIGKILL', None) else proc.terminate()
+
+    @staticmethod
     def _stopProcess(proc, jobID, grace=2.):
         """
         Stop a job process: SIGTERM, then SIGKILL if it still runs after *grace* seconds; never raises.
+
+        A job with a process group of its own is signalled as a group (:meth:`_signalJob`), and whatever is left of
+        the group when the job process has ended (processes it started) is killed.
 
         :param proc: the job process (:class:`subprocess.Popen` or :class:`multiprocessing.Process`);
                      None or an ended process: nothing is done
@@ -600,18 +625,22 @@ class ModelServer (modelserverbase.ModelServerBase):
                 if proc.is_alive():
                     log.error(f'{jobID} (pid {proc.pid}) did not end after SIGKILL')
                 return
-            if proc.poll() is not None:
+            group = getattr(proc, '_mupifGroup', False)
+            if proc.poll() is not None and not group:
                 return
-            proc.terminate()
+            ModelServer._signalJob(proc, signal.SIGTERM)
             try:
                 proc.wait(grace)
             except subprocess.TimeoutExpired:
                 log.warning(f'{jobID} still running {grace} s after SIGTERM, killing it.')
-                proc.kill()
+                ModelServer._signalJob(proc, getattr(signal, 'SIGKILL', signal.SIGTERM))
                 try:
                     proc.wait(grace)
                 except subprocess.TimeoutExpired:
                     log.error(f'{jobID} (pid {proc.pid}) did not end after SIGKILL')
+            if group:
+                # the rest of the group: processes started by the job which outlived it
+                ModelServer._signalJob(proc, signal.SIGKILL)
         except Exception:
             log.exception(f'Stopping the process of {jobID} failed')
 
