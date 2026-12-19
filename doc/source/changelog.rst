@@ -7,6 +7,17 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Server robustness (12/2026)
+   Model and execution servers answer while a job starts or a package is installed (threaded
+   daemons, ``MUPIF_PYRO_SERVERTYPE``; jobs are started outside the server's lock, a job that does
+   not answer is given up after ``jobStartTimeout``). Job IDs are ``<n>-<random>@<server>``, unique
+   also across restarts, and every job gets a new work directory with the include files. A job is
+   terminated with the processes it started (process group). One SIGTERM handler removes all
+   servers of a process from the nameserver; a name is taken over only after three unanswered
+   probes. Remote logging no longer slows models down (records are sent by a thread, dropped while
+   the receiver does not answer); jobs log at ``INFO`` unless ``MUPIF_LOG_LEVEL`` says otherwise.
+   ``mupif servers`` and the monitor report servers that do not answer instead of failing.
+
 Smaller remote surface (12/2026)
    Model and execution servers expose a list of methods only (:class:`~mupif.ModelServerBase`):
    ``terminate``, ``registerPyro``, ``getJobWorkDir`` ... are no longer callable remotely.
