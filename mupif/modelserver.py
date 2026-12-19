@@ -629,32 +629,93 @@ class ModelServer (modelserverbase.ModelServerBase):
     def getModelMetadata(self):
         return self.modelMetadata
 
+    def _jobFile(self, jobID, filename):
+        """
+        Return the path of the file *filename* in the work directory of the job *jobID*.
+
+        The file APIs (:meth:`uploadFile`, :meth:`getPyroFile`) are called remotely, by anyone who reaches
+        the server: the path must never leave the job's directory. *filename* is a plain file name (no
+        directory part, not ``.`` or ``..``), and its real path (symbolic links resolved) must be in the
+        real path of the job directory.
+
+        :param str jobID: an active or finished job of this server
+        :param str filename: the file name
+        :return: the real path of the file (it need not exist)
+        :rtype: str
+        :raises ValueError: an unknown job, or a file name which is not a plain name in the job directory
+        """
+        with self.lock:
+            known = jobID in self.activeJobs or jobID in self.doneJobs
+        if not known:
+            raise ValueError(f'{jobID!r} is not a job of this server.')
+        seps = {'/', os.sep} | ({os.altsep} if os.altsep else set())
+        if not isinstance(filename, str) or filename in ('', '.', '..') or '\0' in filename or any(s in filename for s in seps):
+            raise ValueError(f'Invalid file name {filename!r}: a plain file name in the job directory is required.')
+        jobDir = os.path.realpath(self.getJobWorkDir(jobID))
+        path = os.path.realpath(os.path.join(jobDir, filename))
+        if os.path.commonpath([jobDir, path]) != jobDir:
+            raise ValueError(f'Invalid file name {filename!r}: it leads out of the job directory.')
+        return path
+
+    def _servePyroFile(self, pf):
+        """Register *pf* with the server's daemon and return it (sent to the caller as a proxy); :meth:`PyroFile.close` unregisters it."""
+        self.pyroDaemon.register(pf)
+        return pf
+
     @Pyro5.api.expose
     def uploadFile(self, jobID, filename, pyroFile):
         """
-        See :func:`JobManager.uploadFile`
+        Copy the caller's file *pyroFile* to *filename* in the work directory of the job *jobID*.
+
+        See :meth:`~mupif.modelserverbase.ModelServerBase.uploadFile`. (This used to fail: it referred to
+        an attribute which does not exist, and copied in the opposite direction.)
+
+        :param str jobID: an active or finished job of this server
+        :param str filename: plain file name (see :meth:`_jobFile`)
+        :param pyroFile: proxy of a :class:`~mupif.pyrofile.PyroFile` opened for reading, served by the caller
+        :raises ValueError: see :meth:`_jobFile`
         """
-        targetFileName = self.jobManWorkDir+os.path.sep+jobID+os.path.sep+filename
-        PyroFile.copy(targetFileName, pyroFile)
+        path = self._jobFile(jobID, filename)
+        log.info(f'ModelServer:uploadFile {path}')
+        PyroFile.copy(pyroFile, path)
 
     @Pyro5.api.expose
     def getLogFile(self, jobID):
-        pf = PyroFile(filename=self.doneJobs[jobID].jobLogName, mode='rb', bufSize=2**20)
-        self.pyroDaemon.register(pf)
-        return pf
-        # return self.getPyroFile(self.doneJobs[jobID].jobLogName)
+        """
+        Return the log file of the job *jobID* (its standard output and error), opened for reading.
+
+        :param str jobID: an active or finished job of this server (it used to work for finished jobs only)
+        :return: the file, served by the server's daemon until closed
+        :rtype: PyroFile
+        :raises ValueError: an unknown job
+        """
+        with self.lock:
+            job = self.activeJobs.get(jobID) or self.doneJobs.get(jobID)
+        if job is None:
+            raise ValueError(f'{jobID!r} is not a job of this server.')
+        return self._servePyroFile(PyroFile(filename=job.jobLogName, mode='rb'))
 
     @Pyro5.api.expose
-    def getPyroFile(self, jobID, filename, mode="r", buffSize=2**20):
+    def getPyroFile(self, jobID, filename, mode='rb', buffSize=2**20):
         """
-        See :func:`JobManager.getPyroFile`
-        """
-        targetFileName = self.getJobWorkDir(jobID)+os.path.sep+filename
-        log.info('ModelServer:getPyroFile ' + targetFileName)
-        pfile = PyroFile(targetFileName, mode, buffSize)
-        self.pyroDaemon.register(pfile)
+        Open *filename* in the work directory of the job *jobID*, for reading or writing.
 
-        return pfile
+        See :meth:`~mupif.modelserverbase.ModelServerBase.getPyroFile`.
+
+        :param str jobID: an active or finished job of this server
+        :param str filename: plain file name (see :meth:`_jobFile`)
+        :param str mode: ``'rb'`` or ``'wb'`` (``'r'`` and ``'w'``, accepted before, mean the same)
+        :param int buffSize: bytes read per chunk (see :meth:`PyroFile.setBufSize` for the limit)
+        :return: the file, served by the server's daemon until closed
+        :rtype: PyroFile
+        :raises ValueError: see :meth:`_jobFile`; another mode
+        """
+        mode = {'r': 'rb', 'w': 'wb'}.get(mode, mode)
+        if mode not in ('rb', 'wb'):
+            raise ValueError(f"mode must be 'rb' or 'wb' (not {mode!r}).")
+        path = self._jobFile(jobID, filename)
+        log.info(f'ModelServer:getPyroFile {path} ({mode})')
+        return self._servePyroFile(PyroFile(filename=path, mode=mode, bufSize=buffSize))
 
 class SimpleJobManager(ModelServer):
     def __init__(self, *args, **kwargs):

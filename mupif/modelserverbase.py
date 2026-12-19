@@ -266,19 +266,23 @@ class ModelServerBase(object):
     def uploadFile(self, jobID, filename, pyroFile):
         """
         Uploads the given file to application server, files are uploaded to dedicated jobID directory
+
         :param str jobID: jobID
-        :param str filename: target file name
-        :param PyroFile pyroFile: source pyroFile
+        :param str filename: target file name: a plain name, without a directory (the file is always in the
+            job's work directory)
+        :param PyroFile pyroFile: source pyroFile, opened for reading by the caller (and served by the caller's daemon)
         """
 
     @Pyro5.api.expose
-    def getPyroFile(self, jobID, filename, buffSize=1024):
+    def getPyroFile(self, jobID, filename, mode='rb', buffSize=2**20):
         """
         Returns the (remote) PyroFile representation of given file.
-        To create local copy of file represented by PyroFile, use pyroutil.downloadPyroFile, see :func:`pyroutil.downloadPyroFile`
+        To create local copy of file represented by PyroFile, use :meth:`PyroFile.copy`.
 
         :param str jobID: job identifier (jobID)
-        :param str filename: source file name (on remote server). The filename should contain only base filename, not a path, which is determined by jobManager based on jobID.
+        :param str filename: source file name (on remote server). Only a plain file name, not a path: the
+            directory is the job's work directory. Other names are refused.
+        :param str mode: ``'rb'`` (read) or ``'wb'`` (write)
         :param int buffSize:
         :return: PyroFile representation of given file
         :rtype: PyroFile
