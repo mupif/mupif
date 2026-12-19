@@ -1,6 +1,7 @@
 """Tests of :mod:`mupif.launcher`: command lines and environments of job processes."""
 
 import os
+import re
 import sys
 
 from mupif.launcher import Launcher, LocalPythonLauncher
@@ -135,8 +136,10 @@ def test_model_server_gives_launcher_job_env_and_work_dir(tmp_path):
     srv._discardJob = lambda proc, jobID: None
     with pytest.raises(RuntimeError):
         srv._allocateJob('user', remoteLogUri='PYRO:log@h:1', spec=ModelServer.JobSpec(appClass=testApp.testApp, launcher=srv.launcher))
-    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': 'DEBUG', 'MUPIF_LOG_PROCESSNAME': '1@rec'}
-    assert seen['workDir'] == srv.getJobWorkDir('1@rec')
+    jobID = seen['env']['MUPIF_LOG_PROCESSNAME']
+    assert re.fullmatch(r'1-[0-9a-f]{8}@rec', jobID)
+    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': 'DEBUG', 'MUPIF_LOG_PROCESSNAME': jobID}
+    assert seen['workDir'] == srv.getJobWorkDir(jobID)
 
 
 # --- ApptainerLauncher, with the fake apptainer of mupif.tests.fakeapptainer

@@ -437,9 +437,10 @@ class ModelServer (modelserverbase.ModelServerBase):
             self.jobCounter = self.jobCounter+1
             # the job registers itself in the nameserver under its jobID, so the ID must be unique
             # among all running model servers: use the registered (instance) name, not the base
-            # name shared by all instances of this model server; for a single instance
-            # registered under its base name this is the same as before ("N@appName")
-            jobID = str(self.jobCounter)+"@"+self.getNSName()
+            # name shared by all instances of this model server. A random part makes it unique
+            # also across restarts of the server, whose counter starts at 1 again: "N@appName" used
+            # to name a job of the previous run (its nameserver entry, its work directory)
+            jobID = f'{self.jobCounter}-{uuid.uuid4().hex[:8]}@{self.getNSName()}'
             self._startingJobs.add(jobID)
         try:
             job = self._startJob(jobID, user=user, remoteLogUri=remoteLogUri, spec=spec, launcher=launcher)
@@ -479,23 +480,19 @@ class ModelServer (modelserverbase.ModelServerBase):
         """
         log.debug('trying to allocate '+jobID)
         try:
+            # a new directory for every job: an existing one (of an earlier job) is an error, its files are not
+            # mixed into this job's (an existing directory used to be reused, without the include files)
             targetWorkDir = self.getJobWorkDir(jobID)
-            log.info('checking target workdir %s', targetWorkDir)
-            if not os.path.exists(targetWorkDir):
-                os.makedirs(targetWorkDir)
-                log.info('creating target workdir %s', targetWorkDir)
-
-                if self.includeFiles:
-                    for incF in self.includeFiles:
-                        # copy
-                        path_source = os.path.join(os.getcwd(), str(incF))
-                        path_dest = os.path.join(targetWorkDir, str(incF))
-                        shutil.copy(path_source, path_dest)
-
+            os.makedirs(targetWorkDir)
+            log.info('created job workdir %s', targetWorkDir)
+            for incF in self.includeFiles or []:
+                path_source = os.path.join(os.getcwd(), str(incF))
+                # the file name only: an absolute path in includeFiles used to be "copied" onto itself
+                path_dest = os.path.join(targetWorkDir, os.path.basename(str(incF)))
+                shutil.copy(path_source, path_dest)
         except Exception as e:
             log.exception(e)
             raise
-            # return JOBMAN_ERR, None
         # the job process, once spawned: killed again if the allocation fails (see _discardJob)
         proc = None
         try:

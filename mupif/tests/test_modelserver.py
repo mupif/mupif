@@ -74,13 +74,13 @@ class HangingMetadataModel(mp.Model):
         if key=='Timeout' and os.environ.get('MUPIF_LOG_PROCESSNAME','').endswith('@appHang'): time.sleep(30)
         return super().getMetadata(key,*args,**kw)
 
-def jobProcesses(jobID):
-    'Running processes of the job *jobID* (told by MUPIF_LOG_PROCESSNAME in their environment: the command line has no job ID).'
+def jobProcesses(server):
+    'Running job processes of the model server registered as *server* (told by MUPIF_LOG_PROCESSNAME, the job ID "...@<server>", in their environment: the command line has no job ID).'
     import psutil
     ret=[]
     for p in psutil.process_iter():
         try:
-            if p.environ().get('MUPIF_LOG_PROCESSNAME')==jobID and p.status()!=psutil.STATUS_ZOMBIE: ret.append(p)
+            if p.environ().get('MUPIF_LOG_PROCESSNAME','').endswith('@'+server) and p.status()!=psutil.STATUS_ZOMBIE: ret.append(p)
         except (psutil.AccessDenied,psutil.NoSuchProcess,psutil.ZombieProcess): pass
     return ret
 
@@ -378,15 +378,39 @@ class ModelServer_TestCase(unittest.TestCase):
             self.assertEqual(srv.getStatus(),[])
             self.assertEqual(srv.getNumberOfFreeJobs(),1) # the starting job holds its slot
             self.assertLess(time.time()-t0,0.5)
-            self.assertEqual(len(jobProcesses('1@appHang')),1) # the job runs (and is found by its environment)
+            self.assertEqual(len(jobProcesses('appHang')),1) # the job runs (and is found by its environment)
             th.join(20)
             self.assertFalse(th.is_alive())
             self.assertEqual(len(errors),1) # getMetadata timed out
             self.assertEqual(srv.getNumberOfFreeJobs(),2)
-            self.assertEqual(jobProcesses('1@appHang'),[])
+            self.assertEqual(jobProcesses('appHang'),[])
         finally:
-            for p in jobProcesses('1@appHang'): p.kill()
+            for p in jobProcesses('appHang'): p.kill()
             srv.terminate(force=True)
+
+    def test_restartGetsNewJobsAndDirectories(self):
+        'A restarted server (its job counter at 1 again) gives new job IDs and new work directories, with the include files (the directory of the earlier job 1 used to be reused, without them).'
+        cls=self.__class__
+        work=os.path.join(cls.tmp,'restart')
+        os.makedirs(work)
+        inc=os.path.join(cls.tmp,'restart-include.txt')
+        open(inc,'w').write('included')
+        jobIDs=[]
+        for run in range(2):
+            srv=mp.ModelServer(ns=cls.ns,appName='appRestart',workDir=work,appClass=testApp.testApp,maxJobs=1,includeFiles=[inc])
+            try:
+                (retCode,jobId,port)=srv.allocateJob(user='user')
+                jobIDs.append(jobId)
+                d=srv.getJobWorkDir(jobId)
+                self.assertTrue(jobId.startswith('1-'))
+                self.assertEqual(open(os.path.join(d,'restart-include.txt')).read(),'included')
+                self.assertFalse(os.path.exists(os.path.join(d,'stale.txt')))
+                open(os.path.join(d,'stale.txt'),'w').write('from run %d'%run)
+                srv.terminateJob(jobId)
+            finally:
+                srv.terminate(force=True)
+        self.assertNotEqual(jobIDs[0],jobIDs[1])
+        self.assertEqual(sorted(os.listdir(work)),sorted(jobIDs))
 
     def test_timeout(self):
         cls=self.__class__
@@ -446,11 +470,11 @@ class ModelServer_TestCase(unittest.TestCase):
         srv.jobStartTimeout=1
         uri=cls.daemon.register(srv)
         srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName='appSlow',exclusiveDaemon=False)
-        def jobs(): return jobProcesses('1@appSlow')
+        def jobs(): return jobProcesses('appSlow')
         try:
             with self.assertRaises(RuntimeError): srv.allocateJob(user='user')
             self.assertEqual(jobs(),[])
-            with self.assertRaises(Pyro5.errors.NamingError): cls.ns.lookup('1@appSlow')
+            self.assertEqual([n for n in cls.ns.list() if n.endswith('@appSlow')],[])
             # the slot is free again
             self.assertEqual(srv.getNumberOfFreeJobs(),1)
         finally:
@@ -495,7 +519,7 @@ class ModelServer_TestCase(unittest.TestCase):
         self.assertEqual(inst.getNSName(),'appInst#2')
         try:
             (retCode,jobId,port)=inst.allocateJob(user='user')
-            self.assertEqual(jobId,'1@appInst#2')
+            self.assertRegex(jobId,r'^1-[0-9a-f]{8}@appInst#2$')
         finally:
             inst.terminate(force=True)
         # terminate removed its own registration
