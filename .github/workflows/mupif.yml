@@ -38,13 +38,15 @@ jobs:
         # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
         # flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics --exclude=obsolete
     - name: pytest (native)
-      timeout-minutes: 2
+      # about 2 min (2026-12, with the model-server tests running again); every test is limited to 150 s by
+      # pytest-timeout (pytest.ini), the step guards against a run that does not end
+      timeout-minutes: 10
       run: |
         set -euo pipefail
         python -m pytest --durations=10 -v --cov=./ --cov-report=xml mupif/tests 2>&1 | tools/grcat-mupif
         codecov -F unittests
     - name: examples (native)
-      timeout-minutes: 2 # normally about 35s
+      timeout-minutes: 5 # normally about 35s
       run: |
         set -euo pipefail
         cd examples; ./runex.py --codecov 2>&1 | ../tools/grcat-mupif
@@ -118,12 +120,12 @@ jobs:
         python3 -m pip install -r requirements.txt
         python3 -m pip install 'vtk>=9.2.0'
     - name: unit tests
-      timeout-minutes: 2
+      timeout-minutes: 10
       # --traverse-namespace necessary for windows, see https://github.com/Pyomo/pyomo/issues/1257
       run: python3 -m pytest -v mupif/tests
       # 2>&1 | python3 -u tools/grcat-mupif
     - name: examples
-      timeout-minutes: 2
+      timeout-minutes: 5
       run: python3 examples/runex.py
       # 2>&1 | python3 -u ../tools/grcat-mupif
 
