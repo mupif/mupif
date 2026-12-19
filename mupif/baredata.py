@@ -8,6 +8,7 @@ import numpy
 import numpy as np
 import Pyro5.api
 import sys
+import builtins
 
 import pydantic
 import pydantic_core
@@ -22,6 +23,119 @@ from typing import Generic, TypeVar
 pyd_v0,pyd_v1=pydantic.__version__.split('.')[0:2]
 if pyd_v0!='2' and int(pyd_v1)<0:
     raise RuntimeError(f'Pydantic version 2.0.0 or later is required for mupif (upgrade via "pip3 install \'pydantic>=2.0.0\'" or similar); current pydantic version is {pydantic.__version__}')
+
+
+def _isTrustedModule(mod):
+    '''
+    :param str mod: module name
+    :return: whether *mod* is part of mupif (and so may be imported on behalf of received data)
+    :rtype: bool
+    '''
+    return mod == 'mupif' or mod.startswith('mupif.')
+
+
+def _allSubclasses(klass):
+    '''
+    :param type klass: class
+    :return: all subclasses of *klass* defined so far, recursively, each once
+    :rtype: list[type]
+    '''
+    ret, todo = [], [klass]
+    while todo:
+        for sub in todo.pop().__subclasses__():
+            if sub not in ret:
+                ret.append(sub)
+                todo.append(sub)
+    return ret
+
+
+#: names (as written in ``__class__``) of the classes :func:`resolveClass` resolves; rebuilt by
+#: :func:`_indexClasses` when a name is not found, as classes may be defined after it was built
+_classIndex = {}
+
+
+def _indexClasses():
+    '''
+    Rebuild :data:`_classIndex` from the subclasses of :class:`BareData` and :class:`enum.Enum` which exist now,
+    under both spellings of their names: ``module:qualname`` (current) and ``module.name`` (older).
+    '''
+    index = {}
+    for k in _allSubclasses(BareData) + _allSubclasses(enum.Enum):
+        index[k.__module__+':'+k.__qualname__] = k
+        index.setdefault(k.__module__+'.'+k.__name__, k)
+    index['numpy.ndarray'] = numpy.ndarray
+    if astropy:
+        index['astropy.units.Unit'] = astropy.units.Unit
+        index['astropy.units.Quantity'] = astropy.units.Quantity
+    _classIndex.clear()
+    _classIndex.update(index)
+
+
+def resolveClass(name):
+    '''
+    Find the class of a serialized object, by the name in its ``__class__`` key.
+
+    Serialized objects come from other processes, which need not be trusted, so the name is never used to import an
+    arbitrary module (its import code would run) or to reach an arbitrary object (such as ``os.system``). It must
+    name one of:
+
+    * a subclass of :class:`BareData` or of :class:`enum.Enum` already defined in this process; a module of mupif
+      itself (``mupif.*``) is imported if needed (e.g. for a class in a module not imported by ``import mupif``);
+    * ``numpy.ndarray``, ``astropy.units.Unit`` or ``astropy.units.Quantity``, which :meth:`BareData.to_dict`
+      writes for attributes of these types.
+
+    :param str name: ``module:qualname`` or ``module.name``
+    :return: the class
+    :rtype: type
+    :raises ValueError: *name* is none of these classes
+    '''
+    if not isinstance(name, str):
+        raise ValueError(f'Refusing to deserialize: class name {name!r} is not a string.')
+    if name not in _classIndex:
+        _indexClasses()
+        mod = name.split(':', 1)[0] if ':' in name else name.rsplit('.', 1)[0]
+        if name not in _classIndex and _isTrustedModule(mod) and mod not in sys.modules:
+            try:
+                importlib.import_module(mod)
+            except ImportError:
+                pass
+            _indexClasses()
+    if (k := _classIndex.get(name)) is None:
+        raise ValueError(f'Refusing to deserialize class {name!r}: only mupif data (BareData), enumerations, numpy arrays and astropy units and quantities are accepted.')
+    return k
+
+
+def resolveType(mod, name):
+    '''
+    Find a class sent as a value (Pyro sends a ``type`` as its module and name, e.g. the *classinfo* argument of
+    :meth:`ObjectBase.isInstance`).
+
+    As in :func:`resolveClass`, the names are never used to import arbitrary modules or to reach arbitrary objects.
+    Accepted are: classes accepted by :func:`resolveClass`, built-in classes (``int``, ``str``, ...) and classes
+    defined in mupif itself.
+
+    :param str mod: module of the class
+    :param str name: name of the class
+    :return: the class
+    :rtype: type
+    :raises ValueError: the names are none of these classes
+    '''
+    if not isinstance(mod, str) or not isinstance(name, str):
+        raise ValueError(f'Refusing to deserialize type: {mod!r}.{name!r} are not strings.')
+    if mod == 'builtins' and isinstance(t := getattr(builtins, name, None), type):
+        return t
+    try:
+        return resolveClass(mod+'.'+name)
+    except ValueError:
+        pass
+    if _isTrustedModule(mod):
+        try:
+            t = getattr(importlib.import_module(mod), name, None)
+        except ImportError:
+            t = None
+        if isinstance(t, type) and _isTrustedModule(t.__module__):
+            return t
+    raise ValueError(f'Refusing to deserialize type {mod}.{name}: only built-in classes and classes of mupif are accepted.')
 
 
 def addPydanticInstanceValidator(klass, makeKlass=None):
@@ -147,7 +261,8 @@ class BareData(ObjectBase):
             ``dic['__class__']``
         :param obj: object being reconstructed (when recursing into base classes)
         :return: the reconstructed object
-        :raises ValueError: *dic* carries a pickle (``__pickle__``)
+        :raises ValueError: *dic* carries a pickle (``__pickle__``), or names a class not accepted by
+            :func:`resolveClass`
         '''
         def _create(d):
             if isinstance(d, dict) and '__class__' in d: return BareData.from_dict(d)
@@ -159,22 +274,15 @@ class BareData(ObjectBase):
         if '__pickle__' in dic:
             raise ValueError(f'Refusing to unpickle serialized {dic.get("__class__", "object")} (__pickle__): pickled data are not accepted.')
         if clss is None:
-            import importlib, operator
-            if ':' in (k:=dic.pop('__class__')):
-                # new-style syntax, always contains : to separate module from qualname
-                mod, qualname = k.split(':')
-                clss = operator.attrgetter(qualname)(importlib.import_module(mod))
-            else:
-                # old-style syntax
-                mod, classname = k.rsplit('.', 1)
-                clss = getattr(importlib.import_module(mod), classname)
+            # never import what the sender names: see resolveClass
+            clss = resolveClass(k := dic.pop('__class__'))
             # some special cases here
             if issubclass(clss, enum.Enum): return enum_from_dict(clss, dic)
             if astropy and clss == astropy.units.Unit: return astropy.units.Unit(dic['unit'])
             if astropy and clss == astropy.units.Quantity:
                 return astropy.units.Quantity(BareData.from_dict(dic['value']), astropy.units.Unit(dic['unit']))
             if issubclass(clss, numpy.ndarray):
-                if clss != numpy.ndarray: raise RuntimeError('Subclass of numpy.ndarray %s.%s not handled.' % (mod, classname))
+                if clss != numpy.ndarray: raise RuntimeError(f'Subclass of numpy.ndarray {k} not handled.')
                 return numpy.array(dic['arr'], dtype=dic['dtype'])
             if issubclass(clss, pydantic.BaseModel): pass
             # print('here D')

@@ -226,7 +226,8 @@ def _registerOther():
         raise RuntimeError(f'{f:s} has no Pyro Damon attached and mupif.defaultPyroDaemon is not defined.')
 
     Pyro5.api.register_class_to_dict(type, lambda t: {'__class__': 'type', '__module__': t.__module__, '__name__': t.__name__})
-    Pyro5.api.register_dict_to_class('type', lambda name, dic: getattr(importlib.import_module(dic['__module__']), dic['__name__']))
+    # never import what the sender names: see baredata.resolveType
+    Pyro5.api.register_dict_to_class('type', lambda name, dic: baredata.resolveType(dic['__module__'], dic['__name__']))
 
     # does not work, as explained in https://github.com/mupif/mupif/issues/32
     # Pyro5.api.register_class_to_dict(PyroFile,lambda f: {'__class__':'mupif.PyroFile','URI':str(_tryExpose(f))})
