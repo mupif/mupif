@@ -25,6 +25,13 @@ class NsInfo(pydantic.BaseModel):
 
 
 class ModelserverInfo(BareData):
+    """
+    State of one model server registered in the nameserver (``type:jobmanager``), as returned by :func:`jobmanInfo`.
+
+    A server which is registered but does not answer is reported too (it used to be a bare None, which broke the
+    readers: ``mupif servers``, the monitor web page): :attr:`available` and :attr:`status` False, the job counts -1,
+    no jobs, and the reason in :attr:`error`.
+    """
     ns: NsInfo
     class NumJobs(BareData):
         max: int
@@ -34,6 +41,15 @@ class ModelserverInfo(BareData):
     jobs: List[ModelServerStatus.JobStatus]
     status: bool
     signature: str
+    #: whether the server answered
+    available: bool = True
+    #: why the server is not available (None if it is)
+    error: Optional[str] = None
+
+    @classmethod
+    def unavailable(cls, ns: 'NsInfo', error: str) -> 'ModelserverInfo':
+        """Return the record of a server which did not answer (see the class documentation)."""
+        return cls(ns=ns, numJobs=cls.NumJobs(max=-1, curr=0, total=-1), jobs=[], status=False, signature='', available=False, error=error)
 
 
 def _query_job_log(remoteLogUri: str|None, logLines: int, timeout: float) -> List[str]:
@@ -52,22 +68,26 @@ def _query_job_log(remoteLogUri: str|None, logLines: int, timeout: float) -> Lis
         return [f'<ERROR getting remote log from {remoteLogUri}>']
 
 
-def _query_modelserver(name,uri,metadata,logLines,timeout) -> ModelserverInfo|None:
-    if timeout<0: return None
+def _query_modelserver(name,uri,metadata,logLines,timeout) -> ModelserverInfo:
+    ns = NsInfo(name=name,uri=str(uri),metadata=list(metadata))
+    if timeout<0: return ModelserverInfo.unavailable(ns,'not queried: the nameserver lookup used up the timeout')
     try:
         msrv = Pyro5.api.Proxy(uri)
         msrv._pyroTimeout=timeout
         msrv._pyroMaxRetries=1
         t0=time.time()
-        ns = NsInfo(name=name,uri=uri,metadata=list(metadata))
         signature = msrv.getApplicationSignature()
         try:
             msi=ModelserverInfo(ns=ns,numJobs=ModelserverInfo.NumJobs(max=(se:=msrv.getStatusExtended()).maxJobs,curr=len(se.currJobs),total=se.totalJobs),jobs=se.currJobs,status=True,signature=signature)
         except AttributeError as e:
             log.exception('Error querying modelserver?:')
             msi=ModelserverInfo(ns=ns,numJobs=ModelserverInfo.NumJobs(max=-1,curr=len(jobs:=msrv.getStatus()),total=-1),jobs=jobs,status=False,signature=signature)
-    except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError):
-        return None
+    except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError) as e:
+        return ModelserverInfo.unavailable(ns,f'unreachable: {e}')
+    except Exception as e:
+        # e.g. an error inside the server; reported, but must not break the whole query
+        log.exception(f'Querying model server {name} failed')
+        return ModelserverInfo.unavailable(ns,f'error: {type(e).__name__}: {e}')
     timeout2=timeout-(time.time()-t0)
     if timeout2<0 or len(msi.jobs)==0 or logLines<1: return msi
     with concurrent.futures.ThreadPoolExecutor(len(msi.jobs),thread_name_prefix=f'mupif-modelserver-{name}-log') as exe:
@@ -78,6 +98,15 @@ def _query_modelserver(name,uri,metadata,logLines,timeout) -> ModelserverInfo|No
 
 
 def jobmanInfo(ns, logLines=10, timeout=1) -> List[ModelserverInfo]:
+    """
+    Return the state of every model server registered in the nameserver, queried in parallel.
+
+    :param ns: nameserver proxy
+    :param int logLines: lines of the log tail of every job
+    :param float timeout: seconds for the whole query
+    :return: one record per server, also for servers which do not answer (see :class:`ModelserverInfo`); empty if
+        none is registered (that used to raise)
+    """
     # create so that we don't change _pyroTimeout of the object passed
     ns2=Pyro5.api.Proxy(ns._pyroUri)
     t0=time.time()
@@ -85,6 +114,7 @@ def jobmanInfo(ns, logLines=10, timeout=1) -> List[ModelserverInfo]:
     ns2._pyroMaxRetries=1
     query=ns2.yplookup(meta_any={"type:jobmanager"})
     t1=time.time()
+    if not query: return []
     with concurrent.futures.ThreadPoolExecutor(len(query),thread_name_prefix='mupif-modelservers-info') as exe:
         return list(exe.map(_query_modelserver,*zip(*[(name,uri,metadata,logLines,timeout-(t1-t0)) for name,(uri,metadata) in query.items()])))
 
