@@ -21,8 +21,8 @@ from mupif import modelpackage as mpk
 from mupif.tests import fakeapptainer, fakepixi
 from mupif.tests.test_modelserver import availablePort, waitPort
 
-pytestmark = pytest.mark.skipif(sys.platform.startswith('win') or 'GITHUB_ACTION' in os.environ,
-                                reason='as test_modelserver: localhost connections fail there')
+pytestmark = pytest.mark.skipif(sys.platform.startswith('win'),
+                                reason='as test_modelserver: fails under Windows (cause unknown)')
 
 MODEL = '''
 import os, sys
@@ -62,7 +62,7 @@ Type = "{runtime}"
 def env(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('execsrv')
     nsPort = availablePort(9100, 9199)
-    nsloop = multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop, kwargs=dict(host='127.0.0.1', port=nsPort))
+    nsloop = multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop, kwargs=dict(host='127.0.0.1', port=nsPort), daemon=True)
     nsloop.start()
     try:
         waitPort(('127.0.0.1', nsPort))

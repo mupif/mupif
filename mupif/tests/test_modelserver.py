@@ -86,29 +86,32 @@ def waitPort(hostPort,timeout=10,dt=.1):
 class ModelServer_TestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        '''
+        Start a private nameserver and a model server registered in it.
 
+        Everything started here is torn down by class cleanups, registered right after it is started: unittest
+        runs them even when ``setUpClass`` fails half-way (``tearDownClass`` is not run then), so a failed setup
+        never leaves the nameserver process behind (it used to keep pytest from exiting).
+        '''
         # skip all tests under windows (fails, cause unknown)
-        # also fails under Github Workflows (localhost connection refused... why?)
-        if sys.platform.startswith('win') or 'GITHUB_ACTION' in os.environ:
-            raise unittest.SkipTest('Would fail under Windows and github actions (localhost connection refused, unclear)')
-
+        if sys.platform.startswith('win'):
+            raise unittest.SkipTest('Would fail under Windows (cause unknown)')
 
         import tempfile
         cls.tmpdir=tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmpdir.cleanup)
         cls.tmp=cls.tmpdir.name
 
         nsPort=availablePort(9062,9099)
-        # it seems that 0.0.0.0 (INADDR_ANY) does not bind local interfaces on windows (?)
-        # use straight localhost instead
-        try:
-            cls.nsloop=multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop,kwargs=dict(host='127.0.0.1',port=nsPort))
-            cls.nsloop.start()
-            log.info("nameserver started")
-            waitPort(('127.0.0.1',nsPort))
-        except:
-            cls.nsloop.kill()
-            raise
-        cls.ns = mupif.pyroutil.connectNameserver(nshost='localhost', nsport=nsPort)
+        # the nameserver listens on 127.0.0.1 only, so it is contacted at 127.0.0.1 too: "localhost" may resolve
+        # to ::1 first (and Pyro tries the first address only), which used to make all these tests fail with
+        # "connection refused"
+        cls.nsloop=multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop,kwargs=dict(host='127.0.0.1',port=nsPort),daemon=True)
+        cls.nsloop.start()
+        cls.addClassCleanup(cls._stopNameserver)
+        waitPort(('127.0.0.1',nsPort))
+        log.info("nameserver started")
+        cls.ns = mupif.pyroutil.connectNameserver(nshost='127.0.0.1', nsport=nsPort)
 
         cls.jobMan = mupif.modelserver.ModelServer(
             ns=cls.ns,
@@ -117,17 +120,20 @@ class ModelServer_TestCase(unittest.TestCase):
             appClass=testApp.testApp,
             maxJobs=2
         )
+        cls.addClassCleanup(cls.jobMan.terminate)
         # test jobManager
         cls.jobMan.getApplicationSignature()
 
         cls.daemon=mp.pyroutil.getDaemon(proxy=cls.ns)
 
     @classmethod
-    def tearDownClass(cls):
-        cls.jobMan.terminate()
+    def _stopNameserver(cls):
+        '''Stop the nameserver process started by :meth:`setUpClass`, killing it if it does not end within 5 s.'''
         cls.nsloop.terminate()
-        cls.nsloop.join()
-        cls.tmpdir.cleanup()
+        cls.nsloop.join(5)
+        if cls.nsloop.is_alive():
+            cls.nsloop.kill()
+            cls.nsloop.join()
 
 
     def tearDown (self):
