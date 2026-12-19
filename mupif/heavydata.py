@@ -13,7 +13,7 @@ from .mupifquantity import ValueType
 from . import units, pyroutil, baredata
 from . import dataid
 from .property import Property
-from .pyrofile import PyroFile
+from .pyrofile import PyroFile, maxTransferBytes
 import types
 import json
 import tempfile
@@ -144,6 +144,25 @@ class HeavyDataBase(Data):
     mode: HeavyDataBase_ModeChoice = 'readonly'
     pyroIds: typing.List[str]=pydantic.Field([],exclude=True)
 
+    @classmethod
+    def _fromPeer(cls, dic):
+        """
+        Received from another process, the object neither keeps the sender's :attr:`h5path` nor its :attr:`mode`.
+
+        A path on the sender's machine means nothing on the receiver's, and the sender could choose any local
+        file of the receiver, to be truncated (``mode='overwrite'``) or written (``readwrite``) when the receiver
+        opens the data. The data come as a copy downloaded from :attr:`h5uri` (see :meth:`exposeData`) into a
+        temporary file, opened read-only unless the receiver asks for another mode.
+
+        :param dict dic: the received attributes
+        :return: *dic* without ``h5path``, with ``mode='readonly'``
+        :rtype: dict
+        """
+        dic = dict(dic)
+        dic.pop('h5path', None)
+        dic['mode'] = 'readonly'
+        return dic
+
     def __init__(self, **kw):
         super().__init__(**kw)  # calls the real ctor
         self._h5obj = None  # _h5obj # normally assigned in openStorage
@@ -154,15 +173,25 @@ class HeavyDataBase(Data):
             remote = Pyro5.api.Proxy(uri)
             # sys.stderr.write(f'Remote is {remote}\n')
             fd, self.h5path = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp-', text=False)
+            # the temporary itself: h5path may be changed later (moveStorage), and that file is not ours to remove
+            tmpPath = self.h5path
 
             def _try_unlink():
                 try:
-                    os.unlink(self.h5path)
+                    os.unlink(tmpPath)
+                except FileNotFoundError:
+                    pass  # removed already (a failed transfer, or by the user)
                 except PermissionError:
                     pass  # can fail on Windows if the file is still open
             atexit.register(_try_unlink)
             log.debug(f'Temporary is {self.h5path}, will be deleted via atexit handler.')
-            PyroFile.copy(remote, self.h5path)
+            os.close(fd)
+            try:
+                # the size is limited: the sender (or whatever serves h5uri) could send an endless file
+                PyroFile.copy(remote, self.h5path, maxBytes=maxTransferBytes())
+            except BaseException:
+                _try_unlink()
+                raise
             log.info(f'HDF5 transfer: finished, {os.stat(self.h5path).st_size} bytes.\n')
             # local copy is not the original, the URI is no longer valid
             self.h5uri = None

@@ -246,8 +246,21 @@ class BareData(ObjectBase):
         else: return self.to_dict()
         # return BareData.from_dict(self.to_dict())
 
+    @classmethod
+    def _fromPeer(cls, dic):
+        '''
+        Adjust the dictionary of an object of this class received from another process, before the object is built
+        from it (see :meth:`from_dict`, *received*). Returns *dic* unchanged; classes whose attributes must not be
+        chosen by a peer reimplement it (see :meth:`mupif.heavydata.HeavyDataBase._fromPeer`).
+
+        :param dict dic: the received attributes (without ``__class__``)
+        :return: the attributes to build the object from
+        :rtype: dict
+        '''
+        return dic
+
     @staticmethod
-    def from_dict(dic, clss=None, obj=None):
+    def from_dict(dic, clss=None, obj=None, *, received=False):
         '''
         Reconstruct an object from its dictionary (see :meth:`to_dict`); nested dictionaries with ``__class__`` are
         reconstructed recursively.
@@ -260,12 +273,14 @@ class BareData(ObjectBase):
         :param type clss: class to reconstruct (used when recursing into base classes); None to take it from
             ``dic['__class__']``
         :param obj: object being reconstructed (when recursing into base classes)
+        :param bool received: *dic* comes from another process (Pyro, see :meth:`from_dict_with_name`): each object,
+            nested ones too, is built from what :meth:`_fromPeer` of its class leaves of its attributes
         :return: the reconstructed object
         :raises ValueError: *dic* carries a pickle (``__pickle__``), or names a class not accepted by
             :func:`resolveClass`
         '''
         def _create(d):
-            if isinstance(d, dict) and '__class__' in d: return BareData.from_dict(d)
+            if isinstance(d, dict) and '__class__' in d: return BareData.from_dict(d, received=received)
             elif isinstance(d, list): return [_create(d_) for d_ in d]
             elif isinstance(d, tuple): return tuple([_create(d_) for d_ in d])
             elif isinstance(d, dict): return dict([(k, _create(v)) for k, v in d.items()])
@@ -284,7 +299,7 @@ class BareData(ObjectBase):
             if issubclass(clss, numpy.ndarray):
                 if clss != numpy.ndarray: raise RuntimeError(f'Subclass of numpy.ndarray {k} not handled.')
                 return numpy.array(dic['arr'], dtype=dic['dtype'])
-            if issubclass(clss, pydantic.BaseModel): pass
+            if received and issubclass(clss, BareData): dic = clss._fromPeer(dic)
             # print('here D')
             obj = clss.__new__(clss)
         if issubclass(clss, pydantic.BaseModel):
@@ -309,8 +324,15 @@ class BareData(ObjectBase):
 
     @staticmethod
     def from_dict_with_name(classname, dic):
+        '''
+        Reconstruct an object received over Pyro (the converter registered with Pyro for every BareData class).
+
+        :param str classname: the class name Pyro found in ``dic['__class__']``
+        :param dict dic: the received dictionary
+        :return: the object, built as by :meth:`from_dict` with *received* set
+        '''
         assert classname == dic['__class__']
-        return BareData.from_dict(dic)
+        return BareData.from_dict(dic, received=True)
 
     def dumpToLocalFile(self, filename):
         pickle.dump(self, open(filename, 'wb'))

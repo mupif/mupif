@@ -3,6 +3,7 @@ Security tests of deserialization: data received from another process (Pyro call
 never run code chosen by the sender. Each attack payload would create a marker file if it were executed; the tests
 check that it is refused and that the marker does not exist.
 '''
+import os
 import pickle
 import threading
 
@@ -154,3 +155,89 @@ def test_oldStyleNameStillAccepted():
     d = mp.ConstantProperty(quantity=1.*mp.U.K, propID=mp.DataID.PID_Temperature, valueType=mp.ValueType.Scalar).to_dict()
     d['__class__'] = 'mupif.property.ConstantProperty'
     assert isinstance(BareData.from_dict(d), mp.ConstantProperty)
+
+
+@Pyro5.api.expose
+class HeavyDataUser:
+    '''Remote object which opens the heavy data it receives, as models do (in the mode they came with).'''
+    def use(self, hd):
+        try:
+            hd.openStorage()
+            hd.closeData()
+        except Exception as e:
+            return f'{type(e).__name__}: {e}'
+        return 'opened'
+
+
+@pytest.fixture
+def heavyUser():
+    '''A :class:`HeavyDataUser` served in this process; return a function making its proxy.'''
+    daemon = Pyro5.api.Daemon(host='127.0.0.1')
+    uri = daemon.register(HeavyDataUser())
+    threading.Thread(target=daemon.requestLoop, daemon=True).start()
+    yield lambda: Pyro5.api.Proxy(uri)
+    daemon.shutdown()
+
+
+@pytest.mark.parametrize('mode', ['overwrite', 'create', 'readwrite'])
+def test_heavyDataPathNotChosenBySender(tmp_path, heavyUser, mode):
+    '''A received HeavyData object neither keeps the sender's h5path nor its mode: a sender cannot make the receiver truncate or write its files.'''
+    import h5py
+    victim = tmp_path / 'victim.h5'
+    with h5py.File(victim, 'w') as f:
+        f['data'] = [1, 2, 3]
+    before = victim.read_bytes()
+    hd = mp.Hdf5OwningRefQuantity(mode='create-memory').to_dict()
+    hd.update(h5path=str(victim), mode=mode)
+    (tmp_path / 'new.h5').unlink(missing_ok=True)
+    with heavyUser() as proxy:
+        proxy.use(hd)
+        hd.update(h5path=str(tmp_path / 'new.h5'))
+        proxy.use(hd)
+    assert victim.read_bytes() == before
+    assert not (tmp_path / 'new.h5').exists()
+    # locally (deepcopy, not received), the path and the mode are kept
+    local = BareData.from_dict(dict(hd))
+    assert local.h5path == str(tmp_path / 'new.h5') and local.mode == mode
+
+
+def test_heavyDataDownloadLimited(tmp_path, monkeypatch):
+    '''The HDF5 file of received HeavyData is downloaded up to MUPIF_MAX_TRANSFER bytes; a larger one is refused and nothing is left behind.'''
+    import glob, tempfile
+    daemon = Pyro5.api.Daemon(host='127.0.0.1')
+    threading.Thread(target=daemon.requestLoop, daemon=True).start()
+    try:
+        hq = mp.Hdf5OwningRefQuantity.makeFromQuantity(numpy.arange(100000.)*mp.U.m, h5path=str(tmp_path / 'q.h5'))
+        hq.closeData()
+        daemon.register(hq)
+        hq.exposeData()
+        size = (tmp_path / 'q.h5').stat().st_size
+        # the receiver: as Pyro does it with a received object
+        temps = set(glob.glob(tempfile.gettempdir() + '/mupif-tmp-*.h5'))
+        monkeypatch.setenv('MUPIF_MAX_TRANSFER', str(size - 1))
+        with pytest.raises(ValueError, match='transfer aborted'):
+            BareData.from_dict_with_name((d := hq.to_dict())['__class__'], d)
+        assert set(glob.glob(tempfile.gettempdir() + '/mupif-tmp-*.h5')) == temps
+        monkeypatch.setenv('MUPIF_MAX_TRANSFER', str(size))
+        copy = BareData.from_dict_with_name((d := hq.to_dict())['__class__'], d)
+        assert copy.h5path != hq.h5path and os.path.getsize(copy.h5path) == size
+        copy.openData()
+        assert copy.toQuantity()[-1] == 99999.*mp.U.m
+        copy.closeData()
+    finally:
+        daemon.shutdown()
+
+
+def test_decompressionBounded(tmp_path):
+    '''A small compressed chunk expanding to a huge file is stopped at the limit, without decompressing it whole.'''
+    import zlib
+    comp = zlib.compressobj()
+    bomb = comp.compress(b'\0' * 2**27) + comp.flush()
+    assert len(bomb) < 2**18
+    dst = mp.PyroFile(filename=str(tmp_path / 'out'), mode='wb')
+    dst.setCompressionFlag(True)
+    dst._maxBytes = 2**20
+    with pytest.raises(ValueError, match='transfer aborted'):
+        dst.setChunk(bomb)
+    dst.close()
+    assert (tmp_path / 'out').stat().st_size <= 2**20

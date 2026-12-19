@@ -77,6 +77,10 @@ class PyroFile(Utility):
     _fileobj: Any=None
     _compressor: Any=None
     _decompressor: Any=None
+    #: largest number of bytes :meth:`setChunk` writes into the file (None: no limit; see :meth:`copy`)
+    _maxBytes: Any=None
+    #: bytes written by :meth:`setChunk` so far
+    _written: int=0
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -136,9 +140,19 @@ class PyroFile(Utility):
         if self.compressFlag:
             if not self._decompressor:
                 self._decompressor = zlib.decompressobj()
-            self._fileobj.write(self._decompressor.decompress(buffer))
+            # decompressed in bounded pieces: a small compressed chunk may expand enormously
+            while buffer:
+                self._write(self._decompressor.decompress(buffer, 2**24))
+                buffer = self._decompressor.unconsumed_tail
         else:
-            self._fileobj.write(buffer)
+            self._write(buffer)
+
+    def _write(self, data):
+        """Write *data* into the file, unless the file would exceed :attr:`_maxBytes` (then ValueError)."""
+        self._written += len(data)
+        if self._maxBytes is not None and self._written > self._maxBytes:
+            raise ValueError(f'{self.filename}: more than {self._maxBytes} bytes received, transfer aborted.')
+        self._fileobj.write(data)
 
     @Pyro5.api.expose
     @deprecated.deprecated('PyroFile.setBuffSize is deprecated, use setBufSize instead')
@@ -183,7 +197,7 @@ class PyroFile(Utility):
     # @pydantic.validate_call # does not work yet, see https://stackoverflow.com/q/70965979
     def copy(src: typing.Union[PyroFile, Pyro5.api.Proxy, str, pathlib.Path],
              dst: typing.Union[PyroFile, Pyro5.api.Proxy, str, pathlib.Path],
-             compress=True):
+             compress=True, maxBytes=None):
         """
         Copy the content of *src* to *dst*; any of them might be local instance of PyroFile,
         Pyro5.api.Proxy to remote PyroFile, or *str* or *pathlib.Path*. If both are local
@@ -193,6 +207,10 @@ class PyroFile(Utility):
         *dst* is closed when done. A *src* given as a path is closed too; a *src* given as a PyroFile
         (or its proxy) is rewound and stays open, so that it can be copied again: close it when it is no
         longer needed (a file served by a daemon stays registered until closed).
+
+        *maxBytes* limits the size of a local *dst* (a path or a PyroFile of this process): above it, the
+        copy is aborted with ValueError (the partial file is left to the caller). It is ignored for a remote
+        *dst*, which is limited by its owner.
         """
         # fast-path if both are local files
         if isinstance(src, (str, pathlib.Path)) and isinstance(dst, (str, pathlib.Path)):
@@ -204,9 +222,13 @@ class PyroFile(Utility):
             src = PyroFile(filename=str(src), mode='rb')
         else:
             src.rewind()  # necessary if the file was used already
+        dstOpened = False
         try:
             if isinstance(dst, (str, pathlib.Path)):
                 dst = PyroFile(filename=str(dst), mode='wb')
+                dstOpened = True
+            if maxBytes is not None and isinstance(dst, PyroFile):
+                dst._maxBytes = maxBytes
             # both ends must have the same compression options
             src.setCompressionFlag(compress)
             dst.setCompressionFlag(compress)
@@ -214,6 +236,10 @@ class PyroFile(Utility):
                 # log.error(f'← {len(data)} b')
                 dst.setChunk(data)
             dst.close()
+        except BaseException:
+            if dstOpened:
+                dst.close()
+            raise
         finally:
             if srcOpened:
                 src.close()
