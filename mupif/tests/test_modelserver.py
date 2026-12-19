@@ -461,6 +461,29 @@ class ModelServer_TestCase(unittest.TestCase):
         for t in monitors(): t.join(3)
         self.assertEqual(monitors(),[])
 
+    def test_nameKeptAfterOneMissedProbe(self):
+        'A live server which misses one probe keeps its name; one missing TAKEOVER_ATTEMPTS probes in a row loses it.'
+        import unittest.mock
+        cls=self.__class__
+        live=mp.ModelServer(ns=cls.ns,appName='appProbe',workDir=cls.tmp,appClass=testApp.testApp,maxJobs=1)
+        uri=cls.daemon.register(live)
+        cls.ns.register('appProbe',uri)
+        srv=mp.ModelServer(ns=cls.ns,appName='appProbe',workDir=cls.tmp,appClass=testApp.testApp,maxJobs=1)
+        real=mp.pyroutil._probe
+        try:
+            for missed,taken in ((1,False),(mp.pyroutil.TAKEOVER_ATTEMPTS,True)):
+                calls=[]
+                def probe(u,t):
+                    calls.append(u)
+                    return len(calls)>missed and real(u,t)
+                with unittest.mock.patch.object(mp.pyroutil,'_probe',probe):
+                    name=mp.pyroutil.modelServerNSName(cls.ns,srv,aliveTimeout=1)
+                self.assertEqual(name=='appProbe',taken,(missed,name))
+                cls.ns.register('appProbe',uri) # (taken over: the entry was removed)
+        finally:
+            cls.ns.remove('appProbe')
+            cls.daemon.unregister(live)
+
     def test_timeout(self):
         cls=self.__class__
         jobManTime=mp.ModelServer(ns=cls.ns,appName='appTimeout',workDir=cls.tmp,appClass=TimeoutModel,maxJobs=1)

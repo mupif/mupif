@@ -763,8 +763,29 @@ def runJobManagerServer(*args,**kw):
 INSTANCE_SEPARATOR = '~'
 
 
-def _isAlive(uri, timeout: float) -> bool:
-    """Tell whether the object at *uri* answers ``getApplicationSignature()`` within *timeout* seconds."""
+#: a registered server is taken for dead (its name taken over, its entry removed) only after this many probes in a
+#: row got no answer (see :func:`_isAlive`)
+TAKEOVER_ATTEMPTS = 3
+
+
+def _isAlive(uri, timeout: float, attempts: int = TAKEOVER_ATTEMPTS, pause: float = 1.) -> bool:
+    """
+    Tell whether the object at *uri* answers ``getApplicationSignature()`` within *timeout* seconds, in one of
+    *attempts* probes made *pause* seconds apart.
+
+    A single probe used to decide: a server busy for a moment, or one lost packet, and another server took its name
+    or its entry was removed.
+    """
+    for i in range(attempts):
+        if i:
+            time.sleep(pause)
+        if _probe(uri, timeout):
+            return True
+    return False
+
+
+def _probe(uri, timeout: float) -> bool:
+    """One probe of :func:`_isAlive`."""
     try:
         proxy = Pyro5.api.Proxy(uri)
         proxy._pyroTimeout = timeout
