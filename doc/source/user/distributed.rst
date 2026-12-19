@@ -97,6 +97,37 @@ URI, as done by :obj:`mupif.Model.getFieldURI`:
 
 Files are transferred by :obj:`~mupif.PyroFile`, in chunks.
 
+.. _sect-received-data:
+
+Data received from other processes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pyro has no authentication of its own: any process which can reach a daemon can call it, and the
+arguments of a call are deserialized before the method is even looked up. Deserializing data from
+another process therefore never runs code chosen by the sender:
+
+-  Objects travel as dictionaries of their attributes, with the name of their class in
+   ``__class__``. Only these classes are rebuilt (:func:`mupif.baredata.resolveClass`): subclasses
+   of :obj:`~mupif.BareData` and enumerations defined in the receiving process, ``numpy.ndarray``,
+   and astropy units and quantities. A module of mupif is imported if needed; no other module is
+   imported because a sender named it. **A data class defined outside mupif** (e.g. in the module
+   of a model) is therefore rebuilt only if its module is already imported where it is received.
+   Classes sent as values (a ``type`` argument) are accepted if they are such classes, built-in
+   classes or classes of mupif (:func:`mupif.baredata.resolveType`).
+-  Nothing is unpickled. Log records of remote models travel as dictionaries of plain values
+   (:func:`mupif.pyrolog.recordToDict`), also when the monitor or MuPIF DB read the tail of a log.
+   Objects carrying a pickle (``__pickle__``), and pickled log records, as sent by mupif before
+   2.4, are refused: remote log lines between such versions and newer ones are lost (the
+   computation is not affected).
+-  HDF5 files store the unit and the time of fields as plain values, and the class of a mesh only
+   among the subclasses of :obj:`~mupif.UnstructuredMesh`. Files written by mupif before 2.4 store
+   unit and time pickled; they are refused unless loaded with ``allowPickle=True``
+   (:obj:`mupif.Field.makeFromHdf5`, ``SingleFileTemporalField.openData``), which should only be
+   done for trusted files; saving the data again writes the new format.
+
+The network itself must still be protected (:numref:`VPN`): these rules stop a peer from
+running code through the data it sends, not from calling the methods a daemon exposes.
+
 
 Model servers
 --------------

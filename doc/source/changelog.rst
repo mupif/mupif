@@ -7,6 +7,18 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Received data never run code (12/2026)
+   Nothing received from another process or read from a file is unpickled any more, and no module
+   is imported because data name it (:ref:`sect-received-data`): objects are rebuilt only for
+   known classes (:func:`mupif.baredata.resolveClass`), log records travel as dictionaries
+   (:func:`mupif.pyrolog.recordToDict`), HDF5 files store unit and time as plain values. Before,
+   any process reaching a Pyro daemon could run code in it. Incompatible with mupif before 2.4:
+   pickled objects and log records are refused, and HDF5 files with pickled unit or time are read
+   only with ``allowPickle=True``. Data classes defined outside mupif must be imported where they
+   are received. Also: ``connectNameserver`` uses the address of the nameserver which answered
+   (``localhost`` resolving to ``::1`` first), and the test suite runs the model-server tests again
+   and fails when tests leave processes running.
+
 Manual (12/2026)
    Reorganized and updated to the current code: new introduction on the integration of the
    Digital Twin and the simulation platform, new chapters on the demo infrastructure, Digital
