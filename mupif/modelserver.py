@@ -239,6 +239,21 @@ class ModelServer (modelserverbase.ModelServerBase):
         issued = self.tickets.get(str(ticket))
         return issued is not None and time.monotonic()-issued < ModelServer.ticketExpireTimeout
 
+    def _ticketValid(self, ticket):
+        """
+        Tell whether *ticket* is a valid pre-allocation ticket (see :meth:`preAllocate`), without using it up.
+
+        For subclasses which must decide before :meth:`_allocateJob` whether a job will get a slot (see
+        :meth:`mupif.ExecutionServer.allocateJob`). Takes :attr:`lock`.
+
+        :param ticket: the ticket, or None
+        :rtype: bool
+        """
+        if ticket is None:
+            return False
+        with self.lock:
+            return self.__checkTicket(ticket)
+
     def __getNumberOfActiveTickets(self):
         """
         Drop expired pre-allocation tickets and return the number of those left.

@@ -258,6 +258,68 @@ def test_over_pyro_and_tags(env, server):
     assert 'type:jobmanager' not in tags
 
 
+class CountingRegistry:
+    """Wraps a registry, recording every request (a request means work: a package may be downloaded and installed)."""
+    def __init__(self, registry):
+        self.registry = registry
+        self.calls = []
+
+    def describe(self):
+        return 'counting ' + self.registry.describe()
+
+    def resolve(self, modelID, version=None):
+        self.calls.append(('resolve', modelID, version))
+        return self.registry.resolve(modelID, version)
+
+    def download(self, ref):
+        self.calls.append(('download', ref.manifest.key()))
+        return self.registry.download(ref)
+
+
+def test_bogus_ticket_or_id_gets_nothing(env, tmp_path):
+    """On a full server, a ticket not issued by it does not skip the slot check; an invalid ID or version is refused; neither reaches the registry."""
+    import uuid
+    reg = CountingRegistry(env['registry'])
+    srv = mp.ExecutionServer(ns=env['ns'], appName='exec-validate', registry=reg, cacheDir=tmp_path / 'cache', workDir=str(tmp_path),
+                             maxJobs=1, allowPythonRuntime=True, pixi=env['pixi'])
+    try:
+        jobID, _ = run(srv, 'pkg-python')
+        reg.calls.clear()
+        for ticket in ('bogus', str(uuid.uuid4())):
+            with pytest.raises(mp.ModelServerNoResourcesException):
+                srv.allocateJob(user='user', modelID='pkg-pixi', ticket=ticket)
+        # refused before the package is got (it used to be downloaded and installed first)
+        assert reg.calls == []
+        for bad in ('..', '../pkg-python', 'a/b', '.hidden', 'x y', 'x\n', 5):
+            with pytest.raises(mp.ModelServerCannotRunException, match='invalid model ID'):
+                srv.allocateJob(user='user', modelID=bad)
+        for bad in ('..', '../1', '1/2', ''):
+            with pytest.raises(mp.ModelServerCannotRunException, match='invalid model version'):
+                srv.allocateJob(user='user', modelID='pkg-python', modelVersion=bad)
+        assert reg.calls == []
+        assert not srv.cache.isReady(env['registry'].resolve('pkg-pixi'))
+        # a ticket issued by the server does get the slot it holds
+        srv.terminateJob(jobID)
+        ticket = srv.preAllocate()
+        assert srv.getNumberOfFreeJobs() == 0
+        jobID, _ = run(srv, 'pkg-python', ticket=ticket)
+        srv.terminateJob(jobID)
+    finally:
+        srv.terminate(force=True)
+
+
+def test_job_packages_bounded(server):
+    """The packages of finished jobs are forgotten above maxJobPackages, oldest first; those of active jobs are kept."""
+    ref = server.registry.resolve('pkg-python')
+    server.maxJobPackages = 3
+    jobID, _ = run(server, 'pkg-python')
+    for i in range(10):
+        server._rememberJobPackage(f'old{i}@x', ref)
+    assert list(server._jobPackages) == [jobID, 'old8@x', 'old9@x']
+    assert server.getJobPackage(jobID)['ID'] == 'pkg-python' and server.getJobPackage('old0@x') is None
+    server.terminateJob(jobID)
+
+
 def test_remote_methods(server):
     """Over Pyro, an execution server has the methods of a model server plus its own; not those of the hosting process."""
     from mupif.tests.test_modelserver import ModelServer_TestCase

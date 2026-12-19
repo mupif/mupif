@@ -74,8 +74,10 @@ servers (in mupifDB: administrators). Pyro has no authentication: the VPN is the
 
 from __future__ import annotations
 
+import collections
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
@@ -87,7 +89,7 @@ import Pyro5.errors
 from . import modelserverbase
 from . import pyroutil
 from .launcher import ApptainerLauncher, Launcher, LocalPythonLauncher, PixiLauncher
-from .modelpackage import ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef
+from .modelpackage import _ID_PATTERN, _VERSION_PATTERN, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef
 from .modelserver import ModelServer
 from .packagecache import PackageBuildError, PackageCache
 
@@ -136,6 +138,9 @@ class ExecutionServer(ModelServer):
     :param instance: see :class:`mupif.ModelServer`
     """
 
+    #: how many finished jobs :meth:`getJobPackage` remembers (the packages of active jobs are always kept)
+    maxJobPackages = 1000
+
     def __init__(
             self,
             *,
@@ -180,8 +185,8 @@ class ExecutionServer(ModelServer):
         # activation) is done once per server process
         self._launchers: dict[str, Launcher] = {}
         self._launchersLock = threading.Lock()
-        #: job ID -> package the job runs (kept for finished jobs, too)
-        self._jobPackages: dict[str, PackageRef] = {}
+        #: job ID -> package the job runs (kept for finished jobs, too: the last :attr:`maxJobPackages` of them)
+        self._jobPackages: collections.OrderedDict[str, PackageRef] = collections.OrderedDict()
         self.prefetch = list(prefetch)
         #: ready packages: digest -> ``<ID>@<Version>``; advertised as nameserver tags. Packages
         #: prepared by earlier runs of the server are ready at once.
@@ -340,14 +345,22 @@ class ExecutionServer(ModelServer):
         :param modelID: ID of the model package
         :param modelVersion: its version; None: the latest one
         :return: ``(JOBMAN_OK, jobID, port)``
-        :raises ModelServerNoResourcesException: no free job slot (checked first, before the package
-                is got: a full server does not prepare packages for jobs it cannot run)
-        :raises ModelServerCannotRunException: no model ID given, the model is not in the registry,
-                or cannot run here (runtime, host capability, package cannot be prepared)
+        :raises ModelServerNoResourcesException: no free job slot and no valid ticket (checked first,
+                before the package is got: a full server does not prepare packages for jobs it cannot run)
+        :raises ModelServerCannotRunException: no model ID given, an ID or version which is not one
+                (see :class:`~mupif.modelpackage.ModelPackageManifest`), the model is not in the
+                registry, or cannot run here (runtime, host capability, package cannot be prepared)
         """
         if not modelID:
             raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()} is an execution server: the model ID must be given (allocateJob(..., modelID=...))')
-        if ticket is None and self.getNumberOfFreeJobs() <= 0:
+        # the ID and version go into registry URLs and paths: only what a manifest may contain
+        if not isinstance(modelID, str) or not re.fullmatch(_ID_PATTERN, modelID):
+            raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: invalid model ID {modelID!r}')
+        if modelVersion is not None and (not isinstance(modelVersion, str) or not re.fullmatch(_VERSION_PATTERN, modelVersion)):
+            raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: invalid model version {modelVersion!r}')
+        # a ticket counts only if it was issued here and is still valid: any ticket used to skip this
+        # check, so a peer could make a full server download and install packages again and again
+        if not self._ticketValid(ticket) and self.getNumberOfFreeJobs() <= 0:
             raise modelserverbase.ModelServerNoResourcesException(f'{self.getNSName()}: no free job slot')
         try:
             ref = self.registry.resolve(modelID, modelVersion)
@@ -358,7 +371,7 @@ class ExecutionServer(ModelServer):
         spec = ModelServer.JobSpec(entrypoint=ref.manifest.Entrypoint, launcher=self._launcherFor(ref, packageDir))
         ret = self._allocateJob(user, remoteLogUri=remoteLogUri, ticket=ticket, spec=spec)
         jobID = ret[1]
-        self._jobPackages[jobID] = ref
+        self._rememberJobPackage(jobID, ref)
         log.info(f'Job {jobID} runs model package {ref.manifest.key()} ({ref.digest})')
         self._prune()
         return ret
@@ -372,6 +385,19 @@ class ExecutionServer(ModelServer):
         """
         ref = self._jobPackages.get(jobID)
         return ref.describe() if ref is not None else None
+
+    def _rememberJobPackage(self, jobID: str, ref: PackageRef) -> None:
+        """
+        Record that the job *jobID* runs *ref* (see :meth:`getJobPackage`).
+
+        Finished jobs are forgotten, oldest first, above :attr:`maxJobPackages` of them (the record used to grow
+        for ever).
+        """
+        with self.lock:
+            self._jobPackages[jobID] = ref
+            excess = len(self._jobPackages) - self.maxJobPackages
+            for old in [j for j in self._jobPackages if j not in self.activeJobs][:max(excess, 0)]:
+                del self._jobPackages[old]
 
     def _prune(self) -> None:
         """Shrink the cache, keeping the packages of running jobs; never raises."""
