@@ -308,6 +308,8 @@ class Model(data.Process,extra='allow'):
         
         # Remove application from nameServer
         # print("Removing")
+        if (stop := getattr(self, '_nsWatchStop', None)) is not None:
+            stop.set()  # removed here: not again at exit (see pyroutil.runServer)
         if self.pyroNS is not None:
             self.removeApp()
                         

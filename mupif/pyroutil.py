@@ -23,6 +23,7 @@ import re
 import Pyro5
 import Pyro5.api
 import Pyro5.errors
+import Pyro5.nameserver
 import Pyro5.protocol
 import zlib
 import socket
@@ -124,15 +125,19 @@ class _NS_METADATA:
 
 
 def runNameserverBg(nshost=None, nsport=None):
-    import threading
-    threading.current_thread().name = 'mupif-nameserver'
-    import Pyro5.configure
-    Pyro5.configure.SERIALIZER = 'serpent'
-    Pyro5.configure.PYRO_SERVERTYPE = 'multiplex'
-    Pyro5.configure.PYRO_SSL = 0
-    log.debug(Pyro5.configure.global_config.dump())
+    """
+    Start a Pyro nameserver in a background thread of this process.
+
+    :param nshost: address to listen on (default: see :func:`locateNameserver`)
+    :param nsport: port (default: see :func:`locateNameserver`)
+    :return: ``(host, port, thread, daemon)``: where it listens (*port* an int), the thread running it, its daemon
+             (``daemon.shutdown()`` stops it)
+
+    (It used to rename the calling thread, return None as the thread and the port as a string, and to set
+    ``Pyro5.configure.*`` attributes which Pyro does not read.)
+    """
+    log.debug(Pyro5.config.dump())
     nshost, nsport, nssrc = locateNameserver(nshost, nsport, server=True)
-    import Pyro5.nameserver
     log.info(f"Starting nameserver on {nshost}:{nsport} (via {nssrc})")
     nsUri, nsDaemon, nsBroadcast = Pyro5.nameserver.start_ns(nshost, nsport)
 
@@ -143,11 +148,12 @@ def runNameserverBg(nshost=None, nsport=None):
             nsDaemon.close()
             if nsBroadcast is not None:
                 nsBroadcast.close()
-    thread = threading.Thread(target=_nsBg, daemon=True, name='mupif-nameserver').start()
+    thread = threading.Thread(target=_nsBg, daemon=True, name='mupif-nameserver')
+    thread.start()
     h, p = nsDaemon.locationStr.rsplit(':', 1)  # handles both ipv4 and ipv6
     log.info(f'Nameserver up at {h}:{p}')
-    NameserverBg = collections.namedtuple('NameserverBg', ['host', 'port', 'thread'])
-    return NameserverBg(host=h, port=p, thread=thread)
+    NameserverBg = collections.namedtuple('NameserverBg', ['host', 'port', 'thread', 'daemon'])
+    return NameserverBg(host=h, port=int(p), thread=thread, daemon=nsDaemon)
 
 
 def locateNameserver(nshost=None, nsport=0, server=False, return_src=False):
@@ -557,6 +563,57 @@ def watchRegistration(nsUri, name: str, uri, metadata, stop: threading.Event, in
             log.debug(f'Checking the registration of {name} failed (nameserver unreachable?): {e}')
 
 
+#: what removes each server run by this process (:func:`runServer`) from the nameserver; run at exit and on SIGTERM
+_serverCleanups: list = []
+_serverCleanupsLock = threading.Lock()
+_atexitInstalled = False
+_sigtermInstalled = False
+
+
+def _runServerCleanups():
+    """Remove every server of this process from the nameserver (each once); never raises."""
+    with _serverCleanupsLock:
+        cleanups = list(_serverCleanups)
+        _serverCleanups.clear()
+    for cleanup in cleanups:
+        try:
+            cleanup()
+        except Exception as e:
+            # at exit the nameserver may be gone already: nothing to clean up then
+            log.debug(f'Removing a server from the nameserver failed: {e}')
+
+
+def _onSigterm(sig, frame):
+    """SIGTERM: remove all servers of the process from the nameserver, then terminate as the signal would."""
+    log.warning(f'Signal {sig}: removing the servers of this process from the nameserver')
+    _runServerCleanups()
+    signal.signal(sig, signal.SIG_DFL)
+    os.kill(os.getpid(), sig)
+
+
+def _addServerCleanup(cleanup):
+    """
+    Run *cleanup* (removing a server from the nameserver) at exit and on SIGTERM.
+
+    One handler serves all servers of the process: each server used to install its own SIGTERM handler, replacing
+    the previous one, so only the last server was removed. The handler can be installed by the main thread only
+    (:func:`signal.signal`); a server started in another thread before the main thread starts one is removed at exit
+    only.
+    """
+    global _atexitInstalled, _sigtermInstalled
+    with _serverCleanupsLock:
+        _serverCleanups.append(cleanup)
+        if not _atexitInstalled:
+            atexit.register(_runServerCleanups)
+            _atexitInstalled = True
+        if not _sigtermInstalled:
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGTERM, _onSigterm)
+                _sigtermInstalled = True
+            else:
+                log.warning('Server started outside the main thread: no SIGTERM handler (the nameserver entry is removed at a normal exit only)')
+
+
 def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, metadata=None, watchInterval: float = 0, fallbackName: Optional[str] = None, serverType: Optional[str] = None):
     """
     Runs a simple application server
@@ -588,8 +645,8 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
     if not daemon:
         # in server, daemon thread should keep the process alive
         daemon = getDaemon(proxy=ns, exclusive=True, serverType=serverType)
-        # we can assume new daemon thread may be renamed to the app
-        threading.current_thread().name = appName
+        # (the calling thread used to be renamed to appName here: e.g. the main thread of a process running
+        # several servers)
         exclusiveDaemon = True
     # Check if application name already exists on a nameServer
     try:
@@ -601,6 +658,46 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
     
     uri = daemon.register(app)
 
+    try:
+        appName = _registerServer(app=app, appName=appName, ns=ns, daemon=daemon, uri=uri, metadata=metadata,
+                                  exclusiveDaemon=exclusiveDaemon, fallbackName=fallbackName)
+    except BaseException:
+        # nothing would ever use the daemon (an exclusive one keeps the process alive)
+        log.exception(f'Registering {appName} failed')
+        try:
+            daemon.unregister(app)
+            if exclusiveDaemon:
+                daemon.shutdown()
+        except Exception:
+            log.exception('Cleaning up after the failed registration failed')
+        raise
+
+    log.debug(f'Running {appName} at {uri} (nameserver: {ns._pyroUri})')
+
+    # set when the server leaves the nameserver (terminated, or at exit), so that the watch does not register it
+    # again, and the removal is done once
+    watchStop = threading.Event()
+    try:
+        app._nsWatchStop = watchStop
+    except Exception:
+        pass  # objects which take no new attributes: removed at exit regardless
+    if watchInterval > 0:
+        threading.Thread(target=watchRegistration, args=(ns._pyroUri, appName, uri, watchMetadata, watchStop, watchInterval),
+                         daemon=True, name=f'ns-watch:{appName}').start()
+
+    def _remove_from_ns():
+        if watchStop.is_set():
+            return  # the server removed itself already (terminate)
+        watchStop.set()
+        log.warning(f'removing {appName} from {ns._pyroUri}')
+        ns._pyroClaimOwnership()
+        removeOwnRegistration(ns, appName, uri)
+    _addServerCleanup(_remove_from_ns)
+    return uri
+
+
+def _registerServer(*, app, appName, ns, daemon, uri, metadata, exclusiveDaemon, fallbackName):
+    """Tell *app* its name (``registerPyro``) and register it in the nameserver (see :func:`runServer`); return the name."""
     def _registerPyro(name):
         try:
             # the same interface shared by both Model and JobManager
@@ -629,32 +726,7 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
             appName = fallbackName
             _registerPyro(appName)
             ns.register(appName, uri, metadata=metadata)
-
-    log.debug(f'Running {appName} at {uri} (nameserver: {ns._pyroUri})')
-
-    # set when the server leaves the nameserver, so that the watch does not register it again
-    watchStop = threading.Event()
-    if watchInterval > 0:
-        app._nsWatchStop = watchStop
-        threading.Thread(target=watchRegistration, args=(ns._pyroUri, appName, uri, watchMetadata, watchStop, watchInterval),
-                         daemon=True, name=f'ns-watch:{appName}').start()
-
-    def _remove_from_ns(sig=None, stack=None):
-        watchStop.set()
-        log.warning(f'removing {appName} from {ns._pyroUri} (signal {sig})')
-        ns._pyroClaimOwnership()
-        removeOwnRegistration(ns, appName, uri)
-        log.warning('done')
-        # important: when handling a signal, reset the handler and re-emit it
-        # otherwise e.g. TERM would not cause the process to terminate
-        if sig is not None:
-            signal.signal(sig, signal.SIG_DFL)
-            log.warning(f'Re-emiting signal {sig}')
-            os.kill(os.getpid(), sig)
-            # os._exit(0)
-    atexit.register(_remove_from_ns)  # regular process exit
-    signal.signal(signal.SIGTERM, _remove_from_ns)  # terminate by signal
-    return uri
+    return appName
 
 
 def runAppServer(*, appName, app, ns):
