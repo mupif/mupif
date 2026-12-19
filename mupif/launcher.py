@@ -26,7 +26,10 @@ Launchers: how a model server starts the process of a job.
 A model server (:class:`mupif.ModelServer`) runs every job in its own process. That process runs a
 Python interpreter with the *bootstrap arguments* chosen by the model server::
 
-    -c 'import mupif; mupif.ModelServer._spawnedProcessPopen()' - <pickled arguments>
+    -c 'import mupif; mupif.ModelServer._spawnedProcessPopen()' - <job directory>/_mupif_job_args.json
+
+The arguments of the job are in that file (readable by the owner only), not on the command line, where
+every local user could read them. The job directory is therefore visible to the job at the same path.
 
 The child then instantiates the model, registers it in the nameserver under the job ID and reports
 its URI back (see :meth:`mupif.ModelServer._spawnedProcessPopen`). That contract is the same for

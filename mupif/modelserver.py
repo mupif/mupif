@@ -31,7 +31,6 @@ import Pyro5.api
 import Pyro5.errors
 import logging
 import sys
-import pickle
 import time
 import collections
 import uuid
@@ -76,6 +75,19 @@ def resolveEntrypoint(entrypoint: str) -> type:
     for attr in qualName.split('.'):
         obj = getattr(obj, attr)
     return obj
+
+
+def classEntrypoint(klass: type) -> str:
+    """
+    Return the entry point ``"module:QualName"`` of a class, the inverse of :func:`resolveEntrypoint`.
+
+    :param klass: the class; the job must be able to import it by this name
+    :return: ``"<module>:<qualified name>"``
+    :raises ValueError: a class defined in a function (it cannot be imported by name)
+    """
+    if '<locals>' in klass.__qualname__:
+        raise ValueError(f'{klass.__qualname__} is defined in a function: a job cannot import it.')
+    return f'{klass.__module__}:{klass.__qualname__}'
 
 
 class ModelServer (modelserverbase.ModelServerBase):
@@ -192,33 +204,68 @@ class ModelServer (modelserverbase.ModelServerBase):
         return pyroutil.runJobManagerServer(jobman=self, ns=self.ns)
 
     class SpawnedProcessArgs(pydantic.BaseModel):
-        """Args passed to child processes via Popen"""
+        """
+        What a job process needs to start: given to it in a file (see :meth:`toFile`), whose path is its last
+        command-line argument.
+
+        (They used to be pickled onto the command line, where every local user could read them, e.g. with ``ps``.)
+        """
+        #: name of the file in the job directory
+        fileName: typing.ClassVar[str] = '_mupif_job_args.json'
+
         uriFileName: str
         nsUri: str
         appName: str
         jobID: str
         cwd: str
-        #: the model class (pickled by reference); None if given by :attr:`entrypoint`
-        appClass: object = None
         #: the model class as ``"module:Class"``, imported by the job (see :func:`resolveEntrypoint`)
-        entrypoint: typing.Optional[str] = None
+        entrypoint: str
 
-        def pickle(self):
-            # protocol=0 so that there are no NULLs
-            return pickle.dumps(self.model_dump(), protocol=0)
+        def toFile(self, path: str) -> None:
+            """
+            Write the arguments into the new file *path*, readable by the owner only (mode 0600).
+
+            An existing file of that name (a job directory used before) is replaced.
+
+            :param path: the file; its directory must exist
+            """
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            with os.fdopen(fd, 'w') as f:
+                f.write(self.model_dump_json())
 
         @classmethod
-        def unpickle(cls, data): return cls(**pickle.loads(bytes(data, encoding='ascii')))
+        def fromFile(cls, path: str) -> 'ModelServer.SpawnedProcessArgs':
+            """
+            Read the arguments written by :meth:`toFile` and remove the file.
+
+            :param path: the file
+            :return: the arguments
+            """
+            with open(path) as f:
+                ret = cls.model_validate_json(f.read())
+            os.unlink(path)
+            return ret
 
     @staticmethod
     def _spawnedProcessPopen():
+        """
+        Run a job: the entry point of the job process (see :mod:`mupif.launcher`).
+
+        The last command-line argument is the file with the :class:`SpawnedProcessArgs`. The model is
+        instantiated, served by a Pyro daemon, registered in the nameserver under the job ID, and its URI is
+        written to :attr:`SpawnedProcessArgs.uriFileName`, where the model server waits for it.
+        """
         import sys
         # the process receives MUPIF_LOG_PYRO (URI) and MUPIF_LOG_PYRONAME (jobID); used at import time in mupif.util.setupLogginAtStartup
-        import mupif # import eplicitly, though the unpickle would do it automatically as well
-        args = ModelServer.SpawnedProcessArgs.unpickle(sys.argv[-1])
+        import mupif
+        args = ModelServer.SpawnedProcessArgs.fromFile(sys.argv[-1])
         log.info(f'New subprocess: nameserver {args.nsUri}, cwd {args.cwd}')
         os.chdir(args.cwd)
-        appClass = args.appClass if args.appClass is not None else resolveEntrypoint(args.entrypoint)
+        appClass = resolveEntrypoint(args.entrypoint)
         app = appClass()
         app.setJobID(args.jobID)
         uri=mupif.pyroutil.runAppServer(
@@ -416,9 +463,11 @@ class ModelServer (modelserverbase.ModelServerBase):
                         jobID=jobID,
                         cwd=targetWorkDir,
                         appName=self.applicationName,
-                        appClass=spec.appClass,
-                        entrypoint=spec.entrypoint,
+                        # the job imports the class by its name (as unpickling a class did before)
+                        entrypoint=spec.entrypoint if spec.entrypoint is not None else classEntrypoint(spec.appClass),
                     )
+                    argsFileName = os.path.join(targetWorkDir, ModelServer.SpawnedProcessArgs.fileName)
+                    args.toFile(argsFileName)
                     jobLogName = targetWorkDir+'/_mupif_job.log'
                     jobLog = open(jobLogName, 'w')
                     log.info(f'Logging into {jobLogName} (+ {remoteLogUri} remotely)')
@@ -435,7 +484,7 @@ class ModelServer (modelserverbase.ModelServerBase):
                     # gets the MUPIF_* variables of the job set above (a container launcher passes
                     # them into the container) and the job's work directory (to be made visible there)
                     env = launcher.env(base)
-                    cmd = launcher.command(['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', args.pickle()], workDir=targetWorkDir)
+                    cmd = launcher.command(['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', argsFileName], workDir=targetWorkDir)
                     log.debug(f'Starting job {jobID} with launcher {launcher.describe()}')
                     proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env)
                     t0 = time.time()

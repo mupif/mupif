@@ -6,7 +6,7 @@ import sys
 from mupif.launcher import Launcher, LocalPythonLauncher
 
 
-BOOTSTRAP = ['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', b'pickled']
+BOOTSTRAP = ['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', '/work/_mupif_job_args.json']
 
 
 def test_local_python_command_uses_server_interpreter():

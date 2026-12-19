@@ -287,6 +287,18 @@ class ModelServer_TestCase(unittest.TestCase):
             cls.daemon.unregister(srv)
             srv.terminate(force=True)
 
+    def test_jobCommandLine(self):
+        'A running job has the path of its argument file on the command line, not the arguments themselves.'
+        import psutil
+        (retCode,jobId,port)=self.jobMan.allocateJob(user='user')
+        cmdline=' '.join(psutil.Process(self.jobMan.activeJobs[jobId].proc.pid).cmdline())
+        self.assertTrue(cmdline.endswith(os.path.join(self.jobMan.getJobWorkDir(jobId),'_mupif_job_args.json')),cmdline)
+        for secret in (str(self.ns._pyroUri),'mupif.tests.testApp'):
+            self.assertNotIn(secret,cmdline)
+        # read and removed by the job
+        self.assertFalse(os.path.exists(os.path.join(self.jobMan.getJobWorkDir(jobId),'_mupif_job_args.json')))
+        self.jobMan.terminateJob(jobId)
+
     def test_timeout(self):
         cls=self.__class__
         jobManTime=mp.ModelServer(ns=cls.ns,appName='appTimeout',workDir=cls.tmp,appClass=TimeoutModel,maxJobs=1)
@@ -737,3 +749,20 @@ def test_remoteModelTerminatesJobOnce(old):
     rm.terminate()
     rm.terminate()
     assert srv.calls==[('1@app',{} if old else {'user':mp.pyroutil.jobUser()})]
+
+
+def test_jobArgsNotOnCommandLine(tmp_path):
+    'The arguments of a job are in a file readable by its owner only, removed once read; the command line has only its path (they used to be pickled onto it).'
+    args=mp.ModelServer.SpawnedProcessArgs(uriFileName=str(tmp_path/'_mupif_uri'),nsUri='PYRO:Pyro.NameServer@127.0.0.1:9',appName='app',
+                                           jobID='1@app',cwd=str(tmp_path),entrypoint='mupif.tests.testApp:testApp')
+    path=str(tmp_path/mp.ModelServer.SpawnedProcessArgs.fileName)
+    (tmp_path/mp.ModelServer.SpawnedProcessArgs.fileName).write_text('stale')
+    args.toFile(path)
+    assert os.stat(path).st_mode&0o777==0o600
+    assert mp.ModelServer.SpawnedProcessArgs.fromFile(path)==args
+    assert not os.path.exists(path)
+    # a class given to the model server reaches the job by its name
+    assert mp.modelserver.classEntrypoint(testApp.testApp)=='mupif.tests.testApp:testApp'
+    assert mp.modelserver.resolveEntrypoint(mp.modelserver.classEntrypoint(ModelServer_TestCase))==ModelServer_TestCase
+    class Local: pass
+    with pytest.raises(ValueError): mp.modelserver.classEntrypoint(Local)
