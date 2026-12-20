@@ -153,3 +153,31 @@ class Meta_TestCase(unittest.TestCase):
         m=M()
         m.initialize(metadata={'Execution':{'ID':'E1','Use_case_ID':'uc','Task_ID':'t','Log_URI':'PYRO:obj_log@host:1'}},validateMetaData=False)
         self.assertEqual((m.getMetadata('Execution.ID'),m.getMetadata('Execution.Log_URI'),m.getMetadata('Execution.Status')),('E1','PYRO:obj_log@host:1','Initialized'))
+
+
+def test_iometa_small_items():
+    '''
+    IOMeta: DataList[mupif.Function] is a type (Function is); a missing ValueType is a ValidationError also under
+    "python -O" (an assert was used); an unknown Type_ID is a ValidationError (it was a raw KeyError) and the caller's
+    dictionary is not changed (Type_ID used to be replaced by the DataID in it).
+    '''
+    io=dict(Type_ID='PID_Length',Name='f',ValueType='Scalar',Units='m')
+    mp.meta.IOMeta(Type='mupif.DataList[mupif.Function]',**io)
+    with pytest.raises(pydantic.ValidationError,match='ValueType'):
+        mp.meta.IOMeta(Type='mupif.Property',**(io|dict(ValueType='')))
+    with pytest.raises(pydantic.ValidationError,match='PID_Nope'):
+        mp.meta.IOMeta(Type='mupif.Property',**(io|dict(Type_ID='mupif.DataID.PID_Nope')))
+    d=dict(Type='mupif.Property',**(io|dict(Type_ID='mupif.DataID.PID_Length')))
+    m=mp.meta.IOMeta.model_validate(d)
+    assert m.Type_ID==mp.DataID.PID_Length and d['Type_ID']=='mupif.DataID.PID_Length'
+    d=dict(Type='mupif.Property',TypeID='DataID.PID_Length',**{k:v for k,v in io.items() if k!='Type_ID'})
+    assert mp.meta.IOMeta.model_validate(d).Type_ID==mp.DataID.PID_Length and 'Type_ID' not in d
+
+
+def test_ioValueTypeRuleWithoutAsserts():
+    'The ValueType rule holds under "python -O" (which removes asserts).'
+    import subprocess, sys
+    code=("import mupif as mp, pydantic\n"
+          "try:\n mp.meta.IOMeta(Type='mupif.Property',Type_ID='PID_Length',Name='x',ValueType='',Units='m')\nexcept pydantic.ValidationError: print('refused')\n"
+          "else: print('accepted')\n")
+    assert subprocess.run([sys.executable,'-O','-c',code],capture_output=True,text=True,check=True).stdout.strip()=='refused'

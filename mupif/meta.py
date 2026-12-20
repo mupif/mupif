@@ -199,6 +199,7 @@ class IOMeta(BaseMeta):
         'mupif.DataList[mupif.String]',
         'mupif.DataList[mupif.ParticleSet]',
         'mupif.DataList[mupif.GrainState]',
+        'mupif.DataList[mupif.Function]',
         'mupif.DataList[mupif.PiecewiseLinFunction]'
     ]
     Type_ID: Optional[DataID]
@@ -242,23 +243,27 @@ class IOMeta(BaseMeta):
 
     @pydantic.model_validator(mode='after')
     def _require_valueType_for_some(self):
+        '''Physical values (:data:`UNIT_TYPES`, also in DataLists) need a ValueType. (This was an assert, removed by
+        ``python -O``.)'''
         valueTypeRequired=['mupif.Property','mupif.TemporalProperty','mupif.Field','mupif.TemporalField','mupif.Function']
-        if self.Type in valueTypeRequired+['mupif.DataList['+t+']' for t in valueTypeRequired]:
-            assert self.ValueType != ''
+        if self.Type in valueTypeRequired+['mupif.DataList['+t+']' for t in valueTypeRequired] and self.ValueType == '':
+            raise ValueError(f'{self.Name or "(unnamed)"} ({self.Type}) needs a ValueType.')
         return self
 
     @pydantic.model_validator(mode='before')
     @classmethod
     def _convert_type_id_to_value(cls, values):
-        if values is None: return # for pydantic models
-        from rich.pretty import pprint
-        # pprint(('BEGIN convert_type_id_to_value',cls,values))
+        '''
+        ``Type_ID`` (or ``TypeID``) may be given as the name of a :class:`~mupif.dataid.DataID`, with or without
+        ``mupif.DataID.``/``DataID.``. An unknown name is a validation error (it was a KeyError); the caller's
+        dictionary is not changed (it used to get the DataID written into it).
+        '''
+        if not isinstance(values, dict): return values # e.g. a model instance
         tid = values.get('Type_ID',values.get('TypeID'))
-        if isinstance(tid, str):
-            if tid.startswith(prefix:='mupif.DataID.'): tid = tid[len(prefix):]
-            if tid.startswith(prefix:='DataID.'): tid = tid[len(prefix):]
-            values['Type_ID'] = DataID[tid]
-        # pprint(('END convert_type_id_to_value',cls,values))
+        if isinstance(tid, str) and not isinstance(tid, DataID):
+            name = tid.removeprefix('mupif.DataID.').removeprefix('DataID.')
+            if name not in DataID.__members__: raise ValueError(f'Type_ID "{tid}" is not a mupif.DataID.')
+            values = dict(values, Type_ID=DataID[name])
         return values
 
 

@@ -584,6 +584,7 @@
       "mupif.DataList[mupif.String]",
       "mupif.DataList[mupif.ParticleSet]",
       "mupif.DataList[mupif.GrainState]",
+      "mupif.DataList[mupif.Function]",
       "mupif.DataList[mupif.PiecewiseLinFunction]"
      ],
      "title": "Type",
@@ -803,6 +804,7 @@
       "mupif.DataList[mupif.String]",
       "mupif.DataList[mupif.ParticleSet]",
       "mupif.DataList[mupif.GrainState]",
+      "mupif.DataList[mupif.Function]",
       "mupif.DataList[mupif.PiecewiseLinFunction]"
      ],
      "title": "Type",
