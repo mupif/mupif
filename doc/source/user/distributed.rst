@@ -321,7 +321,9 @@ Running an execution server
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The host needs mupif, pixi and/or Apptainer for the runtimes it offers (not mupifDB), and an account
-of the mupifDB API (an ordinary one: reading packages)::
+of the mupifDB API (an ordinary one: reading packages). Use an ``https://`` URL of the API, unless
+the connection runs inside the VPN: over plain ``http://`` to another host, the server warns that
+the password and token travel unencrypted (``MUPIFDB_REQUIRE_HTTPS=1`` refuses it)::
 
    import mupif as mp
    from mupif.mupifdbclient import MupifDBRegistry

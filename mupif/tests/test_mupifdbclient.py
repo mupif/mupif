@@ -227,3 +227,43 @@ def test_download_limited(api, tmp_path):
     small = MupifDBRegistry(MupifDBClient(api.url, username='server@x', password='pw'), maxBytes=10)
     with pytest.raises(MupifDBError, match='larger than'):
         small.download(ref)
+
+
+@pytest.mark.parametrize('url,warned', [('http://10.0.0.5:8005', True), ('http://mupifdb.example.org/', True), ('https://mupifdb.example.org', False),
+                                        ('http://127.0.0.1:8005', False), ('http://localhost:8005', False), ('http://[::1]:8005', False)])
+def test_plain_http_to_remote_host_warned(caplog, monkeypatch, url, warned):
+    '''
+    An account used over plain http:// to a host that is not this one sends password and token unencrypted: warned
+    (once, when the client is made); refused with MUPIFDB_REQUIRE_HTTPS=1. Without an account nothing secret is sent.
+    '''
+    import logging
+    monkeypatch.delenv('MUPIFDB_REQUIRE_HTTPS', raising=False)
+    with caplog.at_level(logging.WARNING, logger='mupif.mupifdbclient'):
+        MupifDBClient(url, username='u', password='p')
+    assert ('unencrypted' in caplog.text) == warned
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger='mupif.mupifdbclient'):
+        MupifDBClient(url)
+    assert 'unencrypted' not in caplog.text
+    monkeypatch.setenv('MUPIFDB_REQUIRE_HTTPS', '1')
+    if warned:
+        with pytest.raises(MupifDBError, match='https'):
+            MupifDBClient(url, username='u', password='p')
+    else:
+        MupifDBClient(url, username='u', password='p')
+
+
+def test_login_without_token(monkeypatch):
+    'A login answer without access_token (or not JSON) is a MupifDBError, not a KeyError or ValueError.'
+    import requests
+    class R:
+        status_code = 200
+        def __init__(self, body): self.body = body
+        def json(self):
+            if self.body is None: raise ValueError('not JSON')
+            return self.body
+    for body in ({'token_type': 'bearer'}, None):
+        monkeypatch.setattr(requests, 'post', lambda *a, **kw: R(body))
+        c = MupifDBClient('http://127.0.0.1:1', username='u', password='p')
+        with pytest.raises(MupifDBError, match='access token'):
+            c._headers()
