@@ -195,6 +195,17 @@ A workflow is connected to the twin by its metadata (:numref:`sect-workflow-dev`
    slices and filters are not supported here, and are refused when the metadata are validated. To
    map an input or output to many entities, use an ``EDMList`` root.
 
+When the workflow metadata are validated (when the workflow object is created, so also when the
+workflow is registered in MuPIF DB), the mapping is checked, and every broken rule is reported:
+
+* the root of each ``EDMPath`` is in ``EDMMapping``;
+* inputs and outputs on an ``EDMList`` root are ``mupif.DataList`` objects, and a mapped
+  ``mupif.DataList`` is on an ``EDMList`` root;
+* inputs are not mapped to output roots, which do not exist before the workflow has run;
+* ``createFrom`` names an input root;
+* fields and heavy structures (``mupif.Field``, ``mupif.TemporalField``, ``mupif.HeavyStruct``) are
+  not mapped (see below).
+
 Adapted from the bridge example of the 2024 paper (shortened): the workflow reads its inputs from
 the state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
 

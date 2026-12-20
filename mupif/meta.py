@@ -147,6 +147,10 @@ class ExecutionMeta(BaseMeta):
 EDMPATH_RE = re.compile(r'(?P<root>[A-Za-z_][A-Za-z0-9_]*)(\.[A-Za-z_][A-Za-z0-9_]*(\[[+-]?[0-9]+\])?)+')
 
 
+#: IO types (also as items of a DataList) which are not mapped to the Digital Twin: stored with the execution
+UNMAPPED_TYPES = ('mupif.Field', 'mupif.TemporalField', 'mupif.HeavyStruct')
+
+
 class IOMeta(BaseMeta):
     Type: Literal[
         'mupif.Property',
@@ -327,13 +331,50 @@ class WorkflowMeta(ModelWorkflowCommonMeta):
     EDMMapping: List[EDMMappingMeta] = Field([], description='Root entities of the Digital Twin the workflow works with (see EDMPath of inputs and outputs).')
 
     @pydantic.model_validator(mode='after')
-    def _edmMapping_names(self):
-        '''Root names are unique, and ``createFrom`` names another root.'''
+    def _edmMapping_rules(self):
+        '''
+        The rules of the mapping to the Digital Twin (chapter "Digital twins and simulations" of the manual); all
+        broken rules are reported at once, each in its own line:
+
+        * root names are unique;
+        * ``createFrom`` names another root, which is an input root (outputs cannot be cloned before they exist);
+        * the root of every ``EDMPath`` is in ``EDMMapping``;
+        * an input or output mapped to an ``EDMList`` root is a ``mupif.DataList``, and a mapped ``mupif.DataList``
+          is on an ``EDMList`` root;
+        * inputs are not mapped to output roots (``createFrom``/``createNew``: created after the workflow ran);
+        * fields and heavy structures (also in DataLists) are not mapped (they are stored with the execution).
+        '''
         names = [m.Name for m in self.EDMMapping]
         if (dup := {n for n in names if names.count(n) > 1}): raise ValueError(f'EDMMapping: duplicate root names {", ".join(sorted(dup))}.')
+        roots = {m.Name: m for m in self.EDMMapping}
+        isOutputRoot = lambda m: m.createFrom is not None or m.createNew is not None
+        errors = []
         for m in self.EDMMapping:
-            if m.createFrom is not None and (m.createFrom not in names or m.createFrom == m.Name):
-                raise ValueError(f'EDMMapping {m.Name}: createFrom must name another root (not "{m.createFrom}").')
+            if m.createFrom is None: continue
+            if m.createFrom not in names or m.createFrom == m.Name:
+                errors.append(f'EDMMapping {m.Name}: createFrom must name another root (not "{m.createFrom}").')
+            elif isOutputRoot(roots[m.createFrom]):
+                errors.append(f'EDMMapping {m.Name}: createFrom must name an input root; "{m.createFrom}" is an output root (created by the execution).')
+        for kind, ios in (('input', self.Inputs), ('output', self.Outputs)):
+            for io in ios:
+                if io.EDMPath is None: continue
+                what = f'{kind} {io.Name or "(unnamed)"} (EDMPath "{io.EDMPath}")'
+                isList = io.Type.startswith('mupif.DataList[')
+                item = io.Type[len('mupif.DataList['):-1] if isList else io.Type
+                if item in UNMAPPED_TYPES:
+                    errors.append(f'{what}: {io.Type} cannot be mapped to the twin (fields and heavy structures are stored with the execution).')
+                rootName = EDMPATH_RE.fullmatch(io.EDMPath).group('root')
+                root = roots.get(rootName)
+                if root is None:
+                    errors.append(f'{what}: root "{rootName}" is not in EDMMapping (roots: {", ".join(names) or "none"}).')
+                    continue
+                if root.EDMList and not isList:
+                    errors.append(f'{what}: an {kind} on the EDMList root "{rootName}" must be a mupif.DataList (not {io.Type}).')
+                if isList and not root.EDMList:
+                    errors.append(f'{what}: a mupif.DataList {kind} must be on an EDMList root; root "{rootName}" is not an EDMList root.')
+                if kind == 'input' and isOutputRoot(root):
+                    errors.append(f'{what}: an input cannot be on the output root "{rootName}" (created by the execution, after the workflow ran).')
+        if errors: raise ValueError('\n'.join(errors))
         return self
 
 
