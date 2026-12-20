@@ -184,12 +184,16 @@ def test_package_in_use_not_pruned(tmp_path, registry):
     other = PackageCache(tmp_path / 'cache', maxBytes=0)
     c = Counting(registry)
     ref = registry.resolve('my-model')
+    from mupif import packagecache
+    flock = packagecache.fcntl is not None  # without flock (Windows), only this cache object knows the package is held
     path, use = cache.acquire(ref, c.download, c.prepare)
-    assert path == cache.packageDir(ref) and use.fileno() >= 0
-    assert cache.prune() == [] and other.prune() == [] and cache.isReady(ref)
+    assert path == cache.packageDir(ref) and (use.fileno() >= 0) == flock
+    assert cache.prune() == [] and cache.isReady(ref)
+    if flock:
+        assert other.prune() == [] and cache.isReady(ref)
     use.close()
     use.close()  # idempotent
-    assert other.prune() == [ref.digest] and not cache.isReady(ref)
+    assert (other if flock else cache).prune() == [ref.digest] and not cache.isReady(ref)
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='inter-process locks need flock')
