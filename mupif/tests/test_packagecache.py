@@ -230,3 +230,19 @@ def test_package_tree_read_only(tmp_path, registry):
         (p / 'new.py').write_text('x')
     (p / '.pixi' / 'state').write_text('the environment stays writable')
     assert cache.prune() == [ref.digest] and not (tmp_path / 'cache' / ref.digest[7:]).exists()
+
+
+def test_entry_sizes_cached(tmp_path, registry, monkeypatch):
+    'The size of an entry is computed once (an entry does not change once ready): a prune used to walk every installed environment.'
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache', maxBytes=10**12)
+    c = Counting(registry)
+    cache.get(registry.resolve('my-model'), c.download, c.prepare)
+    cache.get(registry.resolve('other'), c.download, c.prepare)
+    walked = []
+    real = packagecache._dirSize
+    monkeypatch.setattr(packagecache, '_dirSize', lambda p: walked.append(p) or real(p))
+    assert cache.prune() == [] and cache.prune() == []
+    assert len(walked) <= 2
+    walked.clear()
+    assert PackageCache(tmp_path / 'cache', maxBytes=10**12).prune() == [] and walked == []  # kept with the entry

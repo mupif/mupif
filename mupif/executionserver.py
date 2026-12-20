@@ -134,7 +134,9 @@ class ExecutionServer(ModelServer):
     :param apptainer: apptainer executable (default: see :meth:`mupif.launcher.ApptainerLauncher.findApptainer`)
     :param imageDirs: directories ``file://`` images of packages may be read from (default:
                       ``$MUPIF_APPTAINER_IMAGE_DIRS``; see :class:`mupif.launcher.ApptainerLauncher`)
-    :param maxCacheBytes: size of the cache above which least recently used packages are removed
+    :param maxCacheBytes: size of the cache above which least recently used packages are removed (after allocations, in a
+                          background thread; packages held by running jobs, also of other server processes sharing
+                          the cache, are kept)
     :param failureTimeout: seconds a package which could not be prepared is not tried again
     :param prefetch: models to prepare in the background when the server starts (:meth:`runServer`
                      or :meth:`startPrefetch`): ``<id>`` (latest version) or ``<id>@<version>``
@@ -196,6 +198,10 @@ class ExecutionServer(ModelServer):
         self._jobPackages: collections.OrderedDict[str, PackageRef] = collections.OrderedDict()
         #: job ID -> its package held in use (not pruned; also held by the job process itself), until the job ended
         self._jobUses: dict[str, PackageUse] = {}
+        # prunes run in a background thread (see _requestPrune): requested and done counters, under _pruneCond
+        self._pruneCond = threading.Condition()
+        self._pruneRequested = self._pruneDone = 0
+        self._pruneThread: Optional[threading.Thread] = None
         self.prefetch = list(prefetch)
         #: ready packages: digest -> ``<ID>@<Version>``; advertised as nameserver tags. Packages
         #: prepared by earlier runs of the server are ready at once.
@@ -428,7 +434,7 @@ class ExecutionServer(ModelServer):
             self._jobUses[jobID] = use
         self._rememberJobPackage(jobID, ref)
         log.info(f'Job {jobID} runs model package {ref.manifest.key()} ({ref.digest})')
-        self._prune()
+        self._requestPrune()
         return ret
 
     @Pyro5.api.expose
@@ -453,6 +459,41 @@ class ExecutionServer(ModelServer):
             excess = len(self._jobPackages) - self.maxJobPackages
             for old in [j for j in self._jobPackages if j not in self.activeJobs][:max(excess, 0)]:
                 del self._jobPackages[old]
+
+    def _requestPrune(self) -> None:
+        """
+        Have the cache pruned (:meth:`_prune`) by the background thread, started when first needed; requests made
+        while a prune runs are served by one more prune. :meth:`allocateJob` used to prune before returning, walking
+        the whole cache.
+        """
+        with self._pruneCond:
+            self._pruneRequested += 1
+            if self._pruneThread is None or not self._pruneThread.is_alive():
+                self._pruneThread = threading.Thread(target=self._pruneLoop, daemon=True, name=f'prune:{self.getName()}')
+                self._pruneThread.start()
+            self._pruneCond.notify_all()
+
+    def _pruneLoop(self) -> None:
+        """The background thread of :meth:`_requestPrune`; ends when the server is terminated."""
+        while not self._monitorStop.is_set():
+            with self._pruneCond:
+                if self._pruneDone >= self._pruneRequested:
+                    self._pruneCond.wait(1)
+                    continue
+                target = self._pruneRequested
+            self._prune()
+            with self._pruneCond:
+                self._pruneDone = target
+                self._pruneCond.notify_all()
+
+    def waitPruned(self, timeout: Optional[float] = None) -> bool:
+        """
+        Wait until the prunes requested so far are done (for tests and orderly shutdowns).
+
+        :return: False if *timeout* passed first
+        """
+        with self._pruneCond:
+            return self._pruneCond.wait_for(lambda: self._pruneDone >= self._pruneRequested, timeout)
 
     def _releaseFinishedJobs(self) -> None:
         """Release the packages held by jobs which are no longer active (see :meth:`allocateJob`)."""

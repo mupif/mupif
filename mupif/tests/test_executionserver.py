@@ -424,6 +424,7 @@ def test_pruned_package_no_longer_advertised(env, server):
     j1, _ = run(server, 'pkg-python')
     server.terminateJob(j1)
     j2, _ = run(server, 'pkg-pixi')  # pkg-python is pruned (not in use), pkg-pixi kept (in use)
+    assert server.waitPruned(10)
     try:
         assert server.readyModels() == ['pkg-pixi@1.0']
     finally:
@@ -560,5 +561,26 @@ def test_pruned_pixi_package_installed_again(env, server, pruner):
         assert model.where()['activated'] == 'default'
         pkgDir = server.cache.packageDir(ref)
         assert len((pkgDir / '.pixi' / 'install-calls').read_text().splitlines()) == 1
+    finally:
+        server.terminateJob(jobID)
+
+
+def test_prune_does_not_delay_allocation(env, server, monkeypatch):
+    '''
+    allocateJob does not wait for the prune of the cache, which runs in the background: it used to prune before
+    returning, walking the whole cache (installed environments included) at every allocation.
+    '''
+    pruned = []
+    realPrune = server.cache.prune
+    def slowPrune(keep=()):
+        time.sleep(2)
+        pruned.append(True)
+        return realPrune(keep)
+    monkeypatch.setattr(server.cache, 'prune', slowPrune)
+    t0 = time.time()
+    jobID, model = run(server, 'pkg-python')
+    try:
+        assert time.time() - t0 < 1.5 and pruned == []
+        assert server.waitPruned(10) and pruned
     finally:
         server.terminateJob(jobID)

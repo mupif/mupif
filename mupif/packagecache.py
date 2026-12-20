@@ -34,6 +34,7 @@ Layout of the cache directory::
                                     (pixi: package/.pixi/), which is why a package is never moved
                                     once prepared (environments contain absolute paths)
     <cache>/<sha256 hex>/ready      written when the package is prepared; its mtime is the last use
+    <cache>/<sha256 hex>/size       size of the entry in bytes, computed once (an entry does not change once ready)
     <cache>/<sha256 hex>.lock       lock file (several server processes may share the cache)
     <cache>/<sha256 hex>.use        held (shared flock) while jobs run the package: not pruned
     <cache>/.tmp-*                  an entry being extracted
@@ -385,6 +386,7 @@ class PackageCache:
             shutil.rmtree(entry, ignore_errors=True)
             raise
         # under another name, then renamed: a crash while writing leaves the entry not ready (not "ready" and empty)
+        self._entrySize(entry)  # once, while the entry is new
         tmpReady = entry / f'.ready-{uuid.uuid4().hex}'
         tmpReady.write_text(f'{ref.manifest.key()} {ref.digest}\n')
         os.replace(tmpReady, entry / 'ready')
@@ -407,7 +409,10 @@ class PackageCache:
         for entry in self.directory.iterdir():
             ready = entry / 'ready'
             if entry.is_dir() and not entry.name.startswith('.') and ready.exists():
-                entries.append((ready.stat().st_mtime, _dirSize(entry), entry))
+                try:
+                    entries.append((ready.stat().st_mtime, self._entrySize(entry), entry))
+                except FileNotFoundError:
+                    continue  # removed meanwhile (by another process)
         total = sum(size for _, size, _ in entries)
         removed = []
         for _, size, entry in sorted(entries, key=lambda e: e[0]):
@@ -425,6 +430,26 @@ class PackageCache:
             removed.append('sha256:' + entry.name)
             log.info(f'Model package sha256:{entry.name} removed from the cache (least recently used)')
         return removed
+
+    @staticmethod
+    def _entrySize(entry: Path) -> int:
+        """
+        The size of a ready entry: from its ``size`` file, else computed and written there. (Every prune used to walk
+        every entry, installed environments included, which took long for large caches.)
+        """
+        sizeFile = entry / 'size'
+        try:
+            return int(sizeFile.read_text())
+        except (FileNotFoundError, ValueError):
+            pass
+        size = _dirSize(entry)
+        tmp = entry / f'.size-{uuid.uuid4().hex}'
+        try:
+            tmp.write_text(str(size))
+            os.replace(tmp, sizeFile)
+        except OSError:
+            pass  # e.g. removed meanwhile: computed again next time
+        return size
 
     def _remove(self, entry: Path) -> None:
         """
