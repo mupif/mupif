@@ -295,7 +295,12 @@ A package may instead bring a whole container image, run by `Apptainer <https://
    Python = "python3"                                   # the interpreter in the image
 
 The image must contain Python and mupif (with execution servers); the model code may come with the
-package or be installed in the image. Images are immutable: registry images (``docker://``,
+package or be installed in the image. A ``file://`` image is read only from the directories the
+execution server is configured with (``imageDirs``, or ``MUPIF_APPTAINER_IMAGE_DIRS``, separated
+by ``:``): a package cannot make the server read other files. Images are limited to
+``MUPIF_MAX_IMAGE_BYTES`` (default 64 GiB); package archives to ``MUPIF_MAX_PACKAGE_BYTES``
+(default 256 MiB, as MuPIF DB accepts), and their unpacked size and number of files to
+``MUPIF_MAX_PACKAGE_UNPACKED`` (4 GiB) and ``MUPIF_MAX_PACKAGE_MEMBERS`` (100000). Images are immutable: registry images (``docker://``,
 ``oras://``) must be pinned by digest (a tag can be moved), SIF files by ``ImageDigest``. The
 execution server obtains the image once into its package cache (``apptainer pull``, or download and
 verification) and runs each job with ``apptainer exec --contain --cleanenv``:

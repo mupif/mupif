@@ -93,9 +93,9 @@ def test_safe_extract_round_trip_keeps_exec_bit(tmp_path):
     assert os.access(dest / 'run.sh', os.X_OK)
 
 
-def zipWith(entries, manifest=True):
+def zipWith(entries, manifest=True, compression=zipfile.ZIP_STORED):
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, 'w') as zf:
+    with zipfile.ZipFile(buf, 'w', compression=compression) as zf:
         if manifest:
             zf.writestr(mpk.MANIFEST_NAME, MANIFEST.format(id='m', version='1', requires='[]'))
         for info, content in entries:
@@ -134,6 +134,26 @@ def test_safe_extract_refuses_excluded_directories(tmp_path, name):
     assert list(tmp_path.iterdir()) == []
     # a file whose name only looks like one is fine
     mpk.safeExtract(zipWith([('doc/.pixi-notes.txt', 'x')]), tmp_path)
+
+
+def test_safe_extract_limits(tmp_path, monkeypatch):
+    '''
+    The total unpacked size and the number of members are limited (MUPIF_MAX_PACKAGE_UNPACKED, MUPIF_MAX_PACKAGE_MEMBERS),
+    checked before anything is extracted: a zip bomb of a few kB used to fill the disk of the execution server.
+    '''
+    bomb = zipWith([('zeros.bin', b'\0' * 2**22)], compression=zipfile.ZIP_DEFLATED)  # 4 MiB, compressed to a few kB
+    assert len(bomb) < 2**15
+    with pytest.raises(mpk.ModelPackageError, match='unpacked size'):
+        mpk.safeExtract(bomb, tmp_path, maxUnpackedBytes=2**20)
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(mpk.ModelPackageError, match='members'):
+        mpk.safeExtract(zipWith([(f'f{i}.txt', 'x') for i in range(20)]), tmp_path, maxMembers=10)
+    monkeypatch.setenv('MUPIF_MAX_PACKAGE_UNPACKED', str(2**20))
+    with pytest.raises(mpk.ModelPackageError, match='unpacked size'):
+        mpk.safeExtract(bomb, tmp_path)
+    monkeypatch.delenv('MUPIF_MAX_PACKAGE_UNPACKED')
+    mpk.safeExtract(bomb, tmp_path)
+    assert (tmp_path / 'zeros.bin').stat().st_size == 2**22
 
 
 def test_directory_registry_resolves_latest_and_pinned(tmp_path):

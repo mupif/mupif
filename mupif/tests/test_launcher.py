@@ -212,17 +212,53 @@ def test_apptainer_sif_file_verified(tmp_path, pkg, fakeApptainer):
     sif.parent.mkdir()
     sif.write_bytes(b'SIF image content')
     good = 'sha256:' + hashlib.sha256(b'SIF image content').hexdigest()
-    la = ApptainerLauncher(pkg, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1])
+    la = ApptainerLauncher(pkg, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1], imageDirs=[sif.parent])
     la.prepare()
     assert la.sif.read_bytes() == b'SIF image content'
     # changed on the shared file system since it was published: refused, nothing kept
     other = tmp_path / 'pkg2'
     other.mkdir()
     sif.write_bytes(b'tampered')
-    la2 = ApptainerLauncher(other, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1])
+    la2 = ApptainerLauncher(other, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1], imageDirs=[sif.parent])
     with pytest.raises(RuntimeError, match='refusing'):
         la2.prepare()
     assert not la2.sif.exists() and list(la2.sif.parent.iterdir()) == []
+
+
+@needsLinuxApptainer
+def test_apptainer_file_images_only_from_configured_dirs(tmp_path, pkg, fakeApptainer, monkeypatch):
+    '''
+    A file:// image is read only from the directories the server configures (imageDirs, MUPIF_APPTAINER_IMAGE_DIRS); any
+    other path is refused without being read (a package used to make the server read, copy and hash any file it could
+    read, e.g. file:///etc/passwd). A link out of a configured directory is refused too.
+    '''
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (shared / 'escape.sif').symlink_to('/etc/passwd')
+    for image, dirs in [('file:///etc/passwd', [shared]), (f'file://{shared}/../pkg/x.sif', [shared]), (f'file://{shared}/escape.sif', [shared]),
+                        (f'file://{shared}/m.sif', [])]:
+        la = ApptainerLauncher(pkg, image=image, imageDigest='sha256:' + H, apptainer=fakeApptainer[1], imageDirs=dirs)
+        with pytest.raises(RuntimeError, match='not in a directory configured'):
+            la.prepare()
+        assert not la.sif.exists()
+    (shared / 'm.sif').write_bytes(b'SIF')
+    monkeypatch.setenv('MUPIF_APPTAINER_IMAGE_DIRS', str(shared))
+    la = ApptainerLauncher(pkg, image=f'file://{shared}/m.sif', imageDigest='sha256:' + hashlib.sha256(b'SIF').hexdigest(), apptainer=fakeApptainer[1])
+    la.prepare()
+    assert la.sif.read_bytes() == b'SIF'
+
+
+@needsLinuxApptainer
+def test_apptainer_image_size_limited(tmp_path, pkg, fakeApptainer):
+    'An image larger than maxImageBytes is refused while it is copied (or downloaded); nothing is kept.'
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (shared / 'big.sif').write_bytes(b'x' * 5000)
+    la = ApptainerLauncher(pkg, image=f'file://{shared}/big.sif', imageDigest='sha256:' + H, apptainer=fakeApptainer[1],
+                           imageDirs=[shared], maxImageBytes=1000)
+    with pytest.raises(RuntimeError, match='larger than'):
+        la.prepare()
+    assert not la.sif.exists() and list(la.sif.parent.iterdir()) == []
 
 
 @needsLinuxApptainer

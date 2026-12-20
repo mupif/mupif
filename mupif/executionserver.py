@@ -132,6 +132,8 @@ class ExecutionServer(ModelServer):
                                their dependencies are not isolated from the server's)
     :param pixi: pixi executable (default: see :meth:`mupif.launcher.PixiLauncher.findPixi`)
     :param apptainer: apptainer executable (default: see :meth:`mupif.launcher.ApptainerLauncher.findApptainer`)
+    :param imageDirs: directories ``file://`` images of packages may be read from (default:
+                      ``$MUPIF_APPTAINER_IMAGE_DIRS``; see :class:`mupif.launcher.ApptainerLauncher`)
     :param maxCacheBytes: size of the cache above which least recently used packages are removed
     :param failureTimeout: seconds a package which could not be prepared is not tried again
     :param prefetch: models to prepare in the background when the server starts (:meth:`runServer`
@@ -156,6 +158,7 @@ class ExecutionServer(ModelServer):
             allowPythonRuntime: bool = False,
             pixi: Optional[str] = None,
             apptainer: Optional[str] = None,
+            imageDirs: Optional[Iterable[str]] = None,
             maxCacheBytes: Optional[int] = None,
             failureTimeout: float = 600.,
             prefetch: Iterable[str] = (),
@@ -173,6 +176,7 @@ class ExecutionServer(ModelServer):
         if self.pixi is not None and not (os.path.isfile(self.pixi) and os.access(self.pixi, os.X_OK)):
             log.warning(f'{self.pixi} is not an executable file: runtime pixi not available')
             self.pixi = None
+        self.imageDirs = None if imageDirs is None else [str(d) for d in imageDirs]
         self.apptainer = apptainer if apptainer is not None else ApptainerLauncher.findApptainer()
         if self.apptainer is not None and not (os.path.isfile(self.apptainer) and os.access(self.apptainer, os.X_OK)):
             log.warning(f'{self.apptainer} is not an executable file: runtime apptainer not available')
@@ -320,7 +324,8 @@ class ExecutionServer(ModelServer):
             elif manifest.Runtime.Type == 'apptainer':
                 rt = manifest.Runtime
                 launcher = ApptainerLauncher(packageDir, image=rt.Image, imageDigest=rt.ImageDigest, gpu=rt.Gpu, python=rt.Python,
-                                             binds=binds, apptainer=self.apptainer, extraEnv=extraEnv, extraPath=extraPath)
+                                             binds=binds, apptainer=self.apptainer, extraEnv=extraEnv, extraPath=extraPath,
+                                             imageDirs=self.imageDirs)
             elif manifest.Runtime.Type == 'python':
                 # the job needs the server's interpreter, not its secrets (see Launcher, isolateEnv)
                 launcher = LocalPythonLauncher(pythonPath=[str(packageDir)], extraEnv=extraEnv, extraPath=extraPath, isolateEnv=True)

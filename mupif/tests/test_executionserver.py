@@ -98,6 +98,7 @@ def server(env, request):
     name = 'exec-' + request.node.name.replace('_', '-')
     srv = mp.ExecutionServer(ns=env['ns'], appName=name, registry=env['registry'], cacheDir=env['tmp'] / ('cache-' + name),
                              workDir=str(env['tmp']), maxJobs=2, allowPythonRuntime=True, pixi=env['pixi'], apptainer=env['apptainer'],
+                             imageDirs=[env['tmp'] / 'images'],
                              hostCapabilities={'solverX': {'Version': '3', 'Env': {'LIC': '27000@lic'}, 'Path': ['/opt/solverX/bin']}})
     uri = env['daemon'].register(srv)
     srv.registerPyro(daemon=env['daemon'], ns=env['ns'], uri=uri, appName=name, exclusiveDaemon=False)
@@ -220,7 +221,7 @@ def test_real_apptainer(env, tmp_path):
         digest = 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest()
     makePackage(tmp_path / 'reg' / 'real', 'pkg-real', runtime='apptainer', runtimeExtra=f'Image = "file://{sif}"\nImageDigest = "{digest}"')
     srv = mp.ExecutionServer(ns=env['ns'], appName='exec-real', registry=mpk.DirectoryRegistry(tmp_path / 'reg'), cacheDir=tmp_path / 'cache',
-                             workDir=str(tmp_path), pixi=str(tmp_path / 'none'))
+                             workDir=str(tmp_path), pixi=str(tmp_path / 'none'), imageDirs=[os.path.dirname(os.path.realpath(sif))])
     assert 'apptainer' in srv.runtimes
     srv.jobStartTimeout = 60
     jobID, model = run(srv, 'pkg-real')

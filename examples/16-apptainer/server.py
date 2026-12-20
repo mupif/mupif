@@ -28,5 +28,7 @@ mp.ExecutionServer(
     registry=registry,
     cacheDir=os.environ.get('MUPIF_EXAMPLE16_CACHE', os.path.join(d, 'cache')),
     runtimes=['apptainer'],
+    # file:// images are read only from configured directories: here, the one of image.sif
+    imageDirs=[os.path.dirname(make_package.IMAGE)],
     maxJobs=2,
 ).runServer()

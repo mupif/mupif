@@ -98,6 +98,27 @@ _VERSION_PATTERN = r'^[A-Za-z0-9][A-Za-z0-9.+_-]*$'
 _ENTRYPOINT_PATTERN = r'^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_.]*$'
 
 
+def _envInt(name: str, default: int) -> int:
+    """An integer setting from the environment variable *name*, else *default*."""
+    v = os.environ.get(name)
+    return int(v) if v else default
+
+
+def maxPackageBytes() -> int:
+    """Largest package archive downloaded from a registry: ``$MUPIF_MAX_PACKAGE_BYTES``, default 256 MiB (as mupifDB accepts)."""
+    return _envInt('MUPIF_MAX_PACKAGE_BYTES', 256 * 2**20)
+
+
+def maxUnpackedBytes() -> int:
+    """Largest total size of the files of an extracted package: ``$MUPIF_MAX_PACKAGE_UNPACKED``, default 4 GiB."""
+    return _envInt('MUPIF_MAX_PACKAGE_UNPACKED', 4 * 2**30)
+
+
+def maxMembers() -> int:
+    """Largest number of members of a package archive: ``$MUPIF_MAX_PACKAGE_MEMBERS``, default 100000."""
+    return _envInt('MUPIF_MAX_PACKAGE_MEMBERS', 100000)
+
+
 class ModelPackageError(Exception):
     """A model package is invalid, or cannot be found or used."""
 
@@ -326,20 +347,31 @@ def readArchiveManifest(data: bytes) -> ModelPackageManifest:
         raise ModelPackageError(f'Not a zip archive: {e}') from e
 
 
-def safeExtract(data: bytes, dest: Union[str, os.PathLike]) -> ModelPackageManifest:
+def safeExtract(data: bytes, dest: Union[str, os.PathLike], *, maxUnpackedBytes: Optional[int] = None, maxMembers: Optional[int] = None) -> ModelPackageManifest:
     """
     Extract a package archive into *dest*, checking every member first.
 
+    The sizes are those of the archive's directory, which :mod:`zipfile` does not read beyond (a member longer than
+    it says is an error), so the limits hold for what is written: a zip bomb of a few kB used to fill the disk.
+
     :param data: the archive
     :param dest: existing (normally empty) directory
+    :param maxUnpackedBytes: largest total size of the members (default :func:`maxUnpackedBytes`)
+    :param maxMembers: largest number of members (default :func:`maxMembers`)
     :return: the manifest of the package
-    :raises ModelPackageError: if the archive is invalid, has no valid manifest, or contains unsafe
-                               paths or links (nothing is extracted then)
+    :raises ModelPackageError: if the archive is invalid, has no valid manifest, contains unsafe
+                               paths or links, or exceeds a limit (nothing is extracted then)
     """
+    maxBytes = globals()['maxUnpackedBytes']() if maxUnpackedBytes is None else maxUnpackedBytes
+    maxCount = globals()['maxMembers']() if maxMembers is None else maxMembers
     manifest = readArchiveManifest(data)
     dest = Path(dest)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         infos = zf.infolist()
+        if len(infos) > maxCount:
+            raise ModelPackageError(f'Model package archive has {len(infos)} members, more than {maxCount} (MUPIF_MAX_PACKAGE_MEMBERS)')
+        if (total := sum(i.file_size for i in infos)) > maxBytes:
+            raise ModelPackageError(f'Model package archive has an unpacked size of {total} bytes, more than {maxBytes} (MUPIF_MAX_PACKAGE_UNPACKED)')
         for info in infos:
             _checkMember(info)
         for info in infos:

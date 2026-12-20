@@ -60,7 +60,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence, Union
 
 log = logging.getLogger(__name__)
 
@@ -352,6 +352,10 @@ class ApptainerLauncher(Launcher):
     :param apptainer: the apptainer executable (default: ``$APPTAINER_EXE``, else ``apptainer`` or
                       ``singularity`` in ``PATH``)
     :param pullTimeout: seconds obtaining the image may take
+    :param imageDirs: directories ``file://`` images may be read from (default: ``$MUPIF_APPTAINER_IMAGE_DIRS``,
+                      separated by ``os.pathsep``); other paths are refused (none configured: no ``file://`` image)
+    :param maxImageBytes: largest image copied or downloaded (``https://``, ``file://``; default
+                          ``$MUPIF_MAX_IMAGE_BYTES``, else 64 GiB)
     :param extraEnv: variables passed into the container (host capabilities)
     :param extraPath: directories prepended to ``PATH`` in the container (host capabilities)
     """
@@ -360,8 +364,13 @@ class ApptainerLauncher(Launcher):
     CONTAINER_PACKAGE_DIR = '/mupif/package'
 
     def __init__(self, packageDir, *, image: str, imageDigest: str = '', gpu: bool = False, python: str = 'python3',
-                 binds: Sequence[str] = (), apptainer: Optional[str] = None, pullTimeout: float = 3600., **kw):
+                 binds: Sequence[str] = (), apptainer: Optional[str] = None, pullTimeout: float = 3600.,
+                 imageDirs: Optional[Sequence[Union[str, os.PathLike]]] = None, maxImageBytes: Optional[int] = None, **kw):
         super().__init__(**kw)
+        if imageDirs is None:
+            imageDirs = [d for d in os.environ.get('MUPIF_APPTAINER_IMAGE_DIRS', '').split(os.pathsep) if d]
+        self.imageDirs = [os.path.realpath(d) for d in imageDirs]
+        self.maxImageBytes = maxImageBytes if maxImageBytes is not None else int(os.environ.get('MUPIF_MAX_IMAGE_BYTES') or 64 * 2**30)
         self.packageDir = Path(packageDir)
         self.image = image
         self.imageDigest = imageDigest
@@ -435,20 +444,34 @@ class ApptainerLauncher(Launcher):
         import hashlib
         import urllib.parse
         h = hashlib.sha256()
+        size = 0
+
+        def add(chunk):
+            nonlocal size
+            size += len(chunk)
+            if size > self.maxImageBytes:
+                raise RuntimeError(f'Image {self.image} is larger than {self.maxImageBytes} bytes (MUPIF_MAX_IMAGE_BYTES); refusing it')
+            h.update(chunk)
+            out.write(chunk)
+        src = None
+        if self.image.startswith('file:///'):
+            # only from the configured directories, links resolved: a package used to make the server read (and hash,
+            # and copy into the cache) any file it could read
+            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(self.image).path))
+            if not any(os.path.commonpath([src, d]) == d for d in self.imageDirs):
+                raise RuntimeError(f'Image {self.image} is not in a directory configured for file:// images '
+                                   f'(MUPIF_APPTAINER_IMAGE_DIRS: {os.pathsep.join(self.imageDirs) or "none"}); refusing it')
         with open(dest, 'wb') as out:
-            if self.image.startswith('file:///'):
-                src = urllib.parse.unquote(urllib.parse.urlparse(self.image).path)
+            if src is not None:
                 with open(src, 'rb') as f:
                     while chunk := f.read(2**20):
-                        h.update(chunk)
-                        out.write(chunk)
+                        add(chunk)
             else:
                 import requests
                 with requests.get(self.image, stream=True, timeout=(10, 300)) as r:
                     r.raise_for_status()
                     for chunk in r.iter_content(2**20):
-                        h.update(chunk)
-                        out.write(chunk)
+                        add(chunk)
         got = 'sha256:' + h.hexdigest()
         if got != self.imageDigest:
             raise RuntimeError(f'Image {self.image} has digest {got}, the package requires {self.imageDigest}; refusing it')

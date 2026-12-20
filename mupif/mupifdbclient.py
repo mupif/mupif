@@ -57,7 +57,7 @@ from typing import Any, Optional, Union
 import requests
 
 from .modelpackage import (ModelPackageError, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef,
-                           RuntimeSpec, buildArchive, readArchiveManifest)
+                           RuntimeSpec, buildArchive, maxPackageBytes, readArchiveManifest)
 
 log = logging.getLogger(__name__)
 
@@ -169,10 +169,12 @@ class MupifDBRegistry(ModelRegistry):
     Model packages published to mupifDB (see the module documentation).
 
     :param client: API client; default: :class:`MupifDBClient` with the default settings
+    :param maxBytes: largest archive downloaded (default :func:`mupif.modelpackage.maxPackageBytes`)
     """
 
-    def __init__(self, client: Optional[MupifDBClient] = None):
+    def __init__(self, client: Optional[MupifDBClient] = None, *, maxBytes: Optional[int] = None):
         self.client = client or MupifDBClient()
+        self.maxBytes = maxPackageBytes() if maxBytes is None else maxBytes
 
     def describe(self) -> str:
         return f'mupifDB {self.client.server}'
@@ -186,8 +188,29 @@ class MupifDBRegistry(ModelRegistry):
         return PackageRef(manifest=_manifestOfRecord(rec), digest=rec['Digest'], location=rec['GridFSID'])
 
     def download(self, ref: PackageRef) -> bytes:
-        r = self.client.request('GET', f'file/{urllib.parse.quote(ref.location, safe="")}')
-        return self.client.check(r, f'Downloading model package {ref.manifest.key()}').content
+        """
+        Download the archive of *ref*, read up to :attr:`maxBytes` (it used to read any body whole into memory: an
+        endless or huge response exhausted the server's memory).
+
+        :raises MupifDBError: the API refuses, or the archive is larger than :attr:`maxBytes`
+        """
+        what = f'Downloading model package {ref.manifest.key()}'
+        r = self.client.request('GET', f'file/{urllib.parse.quote(ref.location, safe="")}', stream=True)
+        with r:
+            self.client.check(r, what)
+            tooLarge = MupifDBError(f'{what}: larger than {self.maxBytes} bytes (MUPIF_MAX_PACKAGE_BYTES); refusing it')
+            declared = r.headers.get('Content-Length')
+            if declared is not None and declared.isdigit() and int(declared) > self.maxBytes:
+                raise tooLarge
+            data = bytearray()
+            try:
+                for chunk in r.iter_content(2**20):
+                    data += chunk
+                    if len(data) > self.maxBytes:
+                        raise tooLarge
+            except requests.RequestException as e:
+                raise MupifDBError(f'{what}: {e}') from e
+            return bytes(data)
 
     def listPackages(self, modelID: Optional[str] = None) -> list[dict[str, Any]]:
         """Return the records of the published packages (of one model ID, if given)."""
