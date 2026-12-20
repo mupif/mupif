@@ -7,6 +7,21 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Digital Twin mapping and metadata (12/2026)
+   The mapping of a workflow to the twin is checked when its metadata are validated
+   (:ref:`sect-digital-twin-mapping`): EDMPath roots exist, EDMList roots
+   take DataLists, inputs are not on output roots, ``createFrom`` names an input root, fields are
+   not mapped, an EDMPath addresses one value; a misspelt EDMMapping key is refused. ``Units`` of
+   physical values must parse (``degC`` and ``dimensionless`` are unit names now), and MuPIF DB
+   converts inputs from the twin to them. Runtime state is written under ``Execution``
+   (``Status``, ``Progress`` as a fraction, dates, user, host); ``Timeout`` is a top-level
+   declaration, ``Execution.Timeout`` a deprecated alias (:func:`mupif.meta.effectiveTimeout`).
+   Metadata assignments are validated; ``getMetadata``/``hasMetadata``/``setMetadata`` handle
+   missing and nested keys, and keys not declared travel over Pyro. ``Workflow.solve`` uses a
+   relative tolerance (short target times run their steps, a time step must be positive);
+   ``finishStep`` errors fail the workflow. Database records are read as the class they are
+   (``DbDictable.from_db_dict(..., expected=)``). The published JSON schemas are current.
+
 Server robustness (12/2026)
    Model and execution servers answer while a job starts or a package is installed (threaded
    daemons, ``MUPIF_PYRO_SERVERTYPE``; jobs are started outside the server's lock, a job that does
