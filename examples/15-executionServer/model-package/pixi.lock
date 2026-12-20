@@ -2,7 +2,7 @@ version: 7
 platforms:
 - name: linux-64
   virtual-packages:
-  - __unix=0
+  - __unix=0=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=x86_64
@@ -45,7 +45,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.12-9_cp312.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - pypi: git+https://github.com/mupif/mupif.git?branch=feature%2Fexecution-server#ec833d427fe8079bad3c36889b52f97f9a94f4cf
+      - pypi: git+https://github.com/mupif/mupif.git?branch=fix%2Freview-findings#c8614a72cda7772e439a6dc78e8e8421040d6d5b
       - pypi: https://files.pythonhosted.org/packages/07/e5/8bc721f04ff545c5a84c9c23fbf788fbb56960bb57a86c6366bc35be0f66/asyncssh-2.24.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/1a/f1/b474e930c4d910328780e3940da76f5aa5cbc48ce1fc14e44d239d9ea9db/cryptography-50.0.2-cp311-abi3-manylinux_2_28_x86_64.whl
@@ -584,7 +584,7 @@ packages:
   run_exports: {}
   size: 119208
   timestamp: 1792758382821
-- pypi: git+https://github.com/mupif/mupif.git?branch=feature%2Fexecution-server#ec833d427fe8079bad3c36889b52f97f9a94f4cf
+- pypi: git+https://github.com/mupif/mupif.git?branch=fix%2Freview-findings#c8614a72cda7772e439a6dc78e8e8421040d6d5b
   name: mupif
   version: 2.3.0
   requires_dist:
@@ -603,7 +603,7 @@ packages:
   - meshio
   - h5py
   - asyncssh
-  - astropy
+  - astropy>=5.3
   - appdirs
   - setproctitle
   - deprecated

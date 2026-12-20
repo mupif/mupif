@@ -1,6 +1,6 @@
 # Manifest of the model package (see mupif.modelpackage): what execution servers need to run it.
 ID = "mupif-example15"
-Version = "1.0"
+Version = "1.1"
 # the mupif.Model subclass, importable from this directory
 Entrypoint = "ex15model.model:Example15Model"
 Description = "Example 15: cumulates time steps with numpy, in its own pixi environment"
