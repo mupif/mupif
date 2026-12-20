@@ -58,6 +58,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -110,6 +111,9 @@ class Launcher:
         self.extraEnv = dict(extraEnv or {})
         self.extraPath = list(extraPath or [])
         self.isolateEnv = isolateEnv
+        #: held by :meth:`prepare` of launchers which install something: jobs are allocated concurrently (threaded
+        #: servers), and two of them must not install the same environment at once
+        self._prepareLock = threading.Lock()
 
     def prepare(self) -> None:
         """
@@ -268,8 +272,16 @@ class PixiLauncher(Launcher):
         ``--locked``: the lock file must be up to date with ``pixi.toml``; the environment is never
         re-solved on the server, so that every server runs exactly what was published.
         """
-        if self.activation is not None:
-            return
+        with self._prepareLock:
+            # prepared, and the environment still there: it is gone if the package was pruned from the cache meanwhile
+            # (by this server or another one sharing the cache), and this used to report "prepared" for ever
+            if self.activation is not None and Path(self.activation['CONDA_PREFIX']).is_dir():
+                return
+            self.activation = None
+            self._install()
+
+    def _install(self) -> None:
+        """Install the environment and read its activation (:attr:`activation`); see :meth:`prepare`."""
         self._run(['install', '--locked', '-e', self.environment], timeout=self.installTimeout)
         out = self._run(['shell-hook', '--json', '--locked', '-e', self.environment], timeout=300.)
         try:
@@ -385,6 +397,11 @@ class ApptainerLauncher(Launcher):
 
     def prepare(self) -> None:
         """Obtain and verify the image (see the class documentation); does nothing once done."""
+        with self._prepareLock:
+            self._obtain()
+
+    def _obtain(self) -> None:
+        """Obtain the image if it is not there (see :meth:`prepare`)."""
         if self.sif.exists():
             return
         if not self.apptainer:

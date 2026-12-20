@@ -534,3 +534,30 @@ def test_package_of_running_job_not_pruned(env, server):
     server.terminateJob(jobID)
     server._releaseFinishedJobs()
     assert ref.digest in other.prune() and not server.cache.isReady(ref)
+
+
+@pytest.mark.parametrize('pruner', ['self', 'other'])
+def test_pruned_pixi_package_installed_again(env, server, pruner):
+    '''
+    A pixi package pruned (by this server, or by another server process sharing the cache) and requested again gets its
+    environment installed again. The prepared launcher was kept per digest, so after a prune it reported "prepared"
+    at once: the package was marked ready without an environment, and its jobs failed until the server restarted.
+    '''
+    ref = env['registry'].resolve('pkg-pixi')
+    jobID, model = run(server, 'pkg-pixi')
+    server.terminateJob(jobID)
+    server._releaseFinishedJobs()
+    if pruner == 'self':
+        server.cache.maxBytes = 0
+        server._prune()
+        server.cache.maxBytes = None
+    else:
+        mp.packagecache.PackageCache(server.cache.directory, maxBytes=0).prune()
+    assert not server.cache.isReady(ref)
+    jobID, model = run(server, 'pkg-pixi')
+    try:
+        assert model.where()['activated'] == 'default'
+        pkgDir = server.cache.packageDir(ref)
+        assert len((pkgDir / '.pixi' / 'install-calls').read_text().splitlines()) == 1
+    finally:
+        server.terminateJob(jobID)

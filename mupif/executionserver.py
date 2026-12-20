@@ -345,7 +345,10 @@ class ExecutionServer(ModelServer):
         :raises ModelServerCannotRunException: the package cannot be prepared, or its record differs from the archive
         """
         def prepare(packageDir: Path, manifest: ModelPackageManifest):
-            # (the cache has checked manifest == ref.manifest)
+            # (the cache has checked manifest == ref.manifest); a new entry: a launcher of an earlier one (pruned) is
+            # not reused
+            with self._launchersLock:
+                self._launchers.pop(ref.digest, None)
             self._launcherFor(PackageRef(manifest=manifest, digest=ref.digest, location=ref.location), packageDir).prepare()
         use = None
         try:
@@ -469,6 +472,9 @@ class ExecutionServer(ModelServer):
             with self.lock:
                 active = {self._jobPackages[j].digest for j in self.activeJobs if j in self._jobPackages}
             removed = self.cache.prune(keep=active)
+            with self._launchersLock:
+                for d in removed:
+                    self._launchers.pop(d, None)
             if removed:
                 with self._readyLock:
                     ready = {d: k for d, k in self._ready.items() if d not in removed}

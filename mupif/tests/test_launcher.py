@@ -89,6 +89,24 @@ def test_pixi_prepare_installs_once_and_activates(tmp_path, pkg):
 
 
 @needsPosixFake
+def test_pixi_prepare_concurrent_and_after_removal(tmp_path, pkg):
+    '''
+    Concurrent prepare() calls (allocations of a threaded server) install once; a prepared launcher whose environment
+    was removed (its package pruned) installs again instead of reporting it prepared.
+    '''
+    import shutil, threading
+    la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path))
+    threads = [threading.Thread(target=la.prepare) for _ in range(4)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    calls = pkg / '.pixi' / 'install-calls'
+    assert len(calls.read_text().splitlines()) == 1
+    shutil.rmtree(pkg / '.pixi')
+    la.prepare()
+    assert len(calls.read_text().splitlines()) == 1 and os.path.exists(la.python())
+
+
+@needsPosixFake
 def test_pixi_install_failure_reported(tmp_path, pkg):
     (pkg / 'FAIL').write_text('')
     la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path))
