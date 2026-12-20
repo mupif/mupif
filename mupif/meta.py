@@ -421,6 +421,22 @@ class WorkflowMeta(ModelWorkflowCommonMeta):
 
 
 
+def publishedSchemas() -> dict[str, str]:
+    '''
+    The JSON schemas published with the documentation (``doc/source/_static/schema``; ``doc/source/conf.py`` writes
+    them at every build, readthedocs serves them at a known URL): file name -> content.
+
+    The copies tracked in git are compared with these by ``mupif/tests/test_schemas.py``; they used to be stale (no
+    EDMMapping, no EDMPath), although the manual points to them.
+    '''
+    import json
+    from . import heavystruct
+    dump = lambda schema: json.dumps(schema, indent=1) + '\n'
+    return {'ModelMeta.json': dump(ModelMeta.model_json_schema()),
+            'WorkflowMeta.json': dump(WorkflowMeta.model_json_schema()),
+            'HeavyStruct.json': dump(heavystruct.HeavyStructSchemaModel)}
+
+
 #ModelMeta_JSONSchema=ModelMeta.schema_json()
 #WorkflowMeta_JSONSchema=WorkflowMeta.schema_json()
 

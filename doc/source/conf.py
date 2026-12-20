@@ -141,9 +141,9 @@ import mupif as mp
 import os
 import json
 os.makedirs('_static/schema',exist_ok=True)
-open('_static/schema/ModelMeta.json','w').write(mp.meta.ModelMeta.schema_json())
-open('_static/schema/WorkflowMeta.json','w').write(mp.meta.WorkflowMeta.schema_json())
-open('_static/schema/HeavyStruct.json','w').write(json.dumps(mp.heavystruct.HeavyStructSchemaModel))
+# the same content as the tracked copies (checked by mupif/tests/test_schemas.py)
+for name, content in mp.meta.publishedSchemas().items():
+    with open(f'_static/schema/{name}', 'w', encoding='utf-8') as f: f.write(content)
 
 if 0:
     ## customize which members to exclude
