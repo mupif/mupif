@@ -239,8 +239,9 @@ When such an execution runs, MuPIF DB:
    execution fails without starting;
 #. resolves each input by its ``EDMPath``, starting from the input root entity chosen for the
    execution, and passes it to the workflow (``set``) as the MuPIF data type given by ``Type``. A
-   ``mupif.Property`` keeps the unit of the schema: it is not converted to the ``Units`` of the
-   input;
+   ``mupif.Property`` is converted to the ``Units`` of the input (a value of 2500 mm in the twin
+   reaches an input declared in ``m`` as 2.5 m); an input without ``Units`` gets the unit of the
+   schema, and a unit of another dimension fails the execution before the workflow runs;
 #. runs the workflow on the distributed resources;
 #. creates the output roots: a ``createFrom`` root is cloned from its source. The clone is deep
    only where needed: entities on the paths of outputs (which will be modified) are copied, all
