@@ -61,6 +61,7 @@ class TemporalProperty(Property, DbDictable):
 
     @staticmethod
     def from_db_dict(d):
+        DbDictable._checkClassName(d, TemporalProperty)
         return TemporalProperty(
             times=units.Quantity(value=np.array(d['Times']), unit='s'),
             quantity=units.Quantity(value=np.array(d['Value']), unit=d['Unit']),
