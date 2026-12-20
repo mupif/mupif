@@ -147,6 +147,9 @@ class ExecutionMeta(BaseMeta):
 EDMPATH_RE = re.compile(r'(?P<root>[A-Za-z_][A-Za-z0-9_]*)(\.[A-Za-z_][A-Za-z0-9_]*(\[[+-]?[0-9]+\])?)+')
 
 
+#: IO types (also as items of a DataList) with a physical value, whose ``Units`` must be a unit
+UNIT_TYPES = ('mupif.Property', 'mupif.TemporalProperty', 'mupif.Field', 'mupif.TemporalField', 'mupif.Function')
+
 #: IO types (also as items of a DataList) which are not mapped to the Digital Twin: stored with the execution
 UNMAPPED_TYPES = ('mupif.Field', 'mupif.TemporalField', 'mupif.HeavyStruct')
 
@@ -197,6 +200,20 @@ class IOMeta(BaseMeta):
             raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root>, each attribute with at most one integer index '
                              f'(e.g. "BS_in.bridge.segments[0].length"); several indices, slices and filters are not supported.')
         return v
+
+    @pydantic.model_validator(mode='after')
+    def _units_parse(self):
+        '''
+        ``Units`` of physical values (:data:`UNIT_TYPES`, also in DataLists) must parse as a unit (astropy, with the
+        names of :mod:`mupif.units`, e.g. ``degC``); ``''`` is dimensionless. Other types have no unit: not checked.
+        '''
+        if self.Units is None: return self
+        item = self.Type[len('mupif.DataList['):-1] if self.Type.startswith('mupif.DataList[') else self.Type
+        if item in UNIT_TYPES:
+            from . import units  # the mupif unit names (degC, none, ...)
+            try: units.Unit(self.Units)
+            except Exception as e: raise ValueError(f'Units "{self.Units}" of {self.Name or "(unnamed)"} ({self.Type}) is not a unit: {e}') from None
+        return self
 
     @pydantic.model_validator(mode='after')
     def _require_valueType_for_some(self):

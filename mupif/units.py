@@ -8,7 +8,8 @@ import astropy.constants
 Quantity.inUnitsOf = Quantity.to
 Quantity.getValue = lambda self: self.value
 Quantity.getUnitName = lambda self: self.unit.to_string()
-Quantity.inBaseUnits = lambda self: Quantity.si
+# (this used to be "lambda self: Quantity.si", which returned the property object, not the quantity)
+Quantity.inBaseUnits = lambda self: self.si
 
 
 def isCompatible(u1, u2):
@@ -26,8 +27,10 @@ def findUnit(unit): return Unit(unit)
 def makeQuantity(val, unit): return Quantity(val, unit)
 
 
-# for compatibility with our physical quantities
-degC = au.def_unit('degC', au.deg_C)
+# for compatibility with our physical quantities: aliases, the same units under other names. degC used to be a unit of
+# its own (def_unit), not enabled: "degC" did not parse, and a degC quantity did not convert to K.
+au.add_enabled_aliases({'degC': au.deg_C, 'dimensionless': au.dimensionless_unscaled})
+degC = au.deg_C
 au.add_enabled_units([
     # elementary charge is technically a constant
     au.def_unit('e', astropy.constants.si.e),

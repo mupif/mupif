@@ -86,7 +86,7 @@ MuPIF has been developped at Czech Technical University by Borek Patzak and cowo
     # 'scipy' fails due to missing compiler for Lapack etc.
     install_requires=[
         'numpy', 'scipy', 'setuptools', 'config', 'pytest', 'pytest-cov', 'Pyro5', 'jsonpickle',
-        'jsonschema', 'matplotlib', 'pydantic', 'serpent', 'meshio', 'h5py', 'asyncssh', 'astropy',
+        'jsonschema', 'matplotlib', 'pydantic', 'serpent', 'meshio', 'h5py', 'asyncssh', 'astropy>=5.3',
         'appdirs', 'setproctitle', 'deprecated', 'tqdm', 'typer', 'rich',
         # imported when mupif is imported (ndtypes, pyrofile, field, util): without them, "import mupif"
         # fails in an environment installed from this file alone (e.g. a model package environment)
