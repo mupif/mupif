@@ -217,6 +217,10 @@ class BareData(ObjectBase):
             for attr,modelField in clss.model_fields.items():
                 if modelField.exclude: continue # skip excluded fields
                 ret[attr] = _handle_attr(attr, getattr(self, attr), clss.__name__)
+            # keys not declared (models with extra='allow', e.g. metadata): they used to be dropped
+            if clss is self.__class__:
+                for attr, val in (self.model_extra or {}).items():
+                    ret[attr] = _handle_attr(attr, val, clss.__name__)
         else:
             raise RuntimeError('Class %s.%s is not a pydantic.BaseModel' % (clss.__module__, clss.__name__))
         if clss != BareData:

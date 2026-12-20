@@ -425,11 +425,20 @@ class Workflow(model.Model):
         print([(m.__class__.__name__, m.getApplicationSignature()) for m in self.getListOfModels()])
 
     def generateModelDependencies(self):
+        """
+        Record the models of the workflow in its metadata ``Dependencies``: label, name, ID, version date (of the
+        model, or of its solver) and type of each model; for a model which is a workflow, also its own
+        ``Dependencies`` (empty if it has not generated them).
+
+        :return: the dependencies (as stored in ``Dependencies``)
+        :rtype: list[dict]
+        """
         dependencies = []
         for key_name, _model in self.getDictOfModels().items():
             if isinstance(_model, (model.Model, Workflow, model.RemoteModel)):
                 # Temporary fix due to compatibility
-                if not _model.hasMetadata('Version_date') and not isinstance(model, Workflow):
+                # (this tested the module "model" instead of _model, so workflows were never skipped)
+                if not _model.hasMetadata('Version_date') and not isinstance(_model, Workflow):
                     if _model.hasMetadata('Solver.Version_date'):
                         _model.setMetadata('Version_date', _model.getMetadata('Solver.Version_date'))
 
@@ -445,10 +454,11 @@ class Workflow(model.Model):
                     'Type': 'Workflow' if isinstance(_model, Workflow) else 'Model'
                 }
                 if isinstance(_model, Workflow):
-                    m_r_id.update({'Dependencies': _model.getMetadata('Dependencies')})
+                    m_r_id.update({'Dependencies': _model.getMetadata('Dependencies', [])})
                 dependencies.append(m_r_id)
 
         self.setMetadata('Dependencies', dependencies)
+        return dependencies
 
     def getExecutionTargetTime(self):
         return self._exec_targetTime

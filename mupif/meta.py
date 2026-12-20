@@ -38,17 +38,20 @@ type_ids = []
 type_ids.extend(prefix+s for s in list(map(str, DataID)))
 
 
-class BaseMeta(baredata.BareData,extra='allow'):
-    '''Base empty class for metadata, allowing any extra fields.
+class BaseMeta(baredata.BareData,extra='allow',validate_assignment=True):
+    '''
+    Base empty class for metadata, allowing any extra fields. Assignments are validated (they used to be stored as
+    given).
     '''
     # dictiontary interface is transitional for backwards compatibility, and will be removed at some point.
-    def __contains__(self, x: str) -> bool: return x in self.__class__.model_fields
+    # Keys not declared (extras) are keys too: they used to be invisible to "in" and get().
+    def __contains__(self, x: str) -> bool: return x in self.__class__.model_fields or x in (self.model_extra or {})
     def __getitem__(self, x: str) -> Any:
         try: return getattr(self,x)
         except AttributeError as a:
             raise KeyError() from a
     def __setitem__(self, key: str, value: Any) -> None: setattr(self,key,value)
-    def get(self, attr, default): return (self[attr] if attr in self else default)
+    def get(self, attr, default=None): return (self[attr] if attr in self else default)
 
 # allows setting an optional field from dictionary
 # pydantic validation creates the correct instance type as necessary

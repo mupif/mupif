@@ -46,25 +46,40 @@ class WithMetadata(ObjectBase):
 
     # def _ensureMetadata(self,**kw):
 
+    _MISSING = object()
+
+    def _metadataPath(self, key):
+        """
+        Follow the dotted *key* through the metadata: fields and keys not declared of metadata models (see
+        :class:`mupif.meta.BaseMeta`), keys of dictionaries.
+
+        :return: the value, or :attr:`_MISSING` if a key on the way is missing, or a value on the way is None or
+                 neither a model nor a dictionary (e.g. a model without ``Solver`` for ``Solver.Version_date``)
+        """
+        d = self.metadata
+        for k in key.split('.'):
+            if isinstance(d, meta.BaseMeta) and k in d: d = d[k]
+            elif isinstance(d, dict) and k in d: d = d[k]
+            else: return WithMetadata._MISSING
+        return d
+
     def getMetadata(self, key, default=None):
         """
-        Returns metadata associated to given key
-        :param key: unique metadataID
-        :param default: default value returned when key is not found (otherwise KeyError is thrown)
-        :return: metadata associated to key, throws TypeError if key does not exist
+        Returns metadata associated to given key (a copy: changing it does not change the metadata).
+
+        :param str key: the key, nested keys separated by dots (``Execution.Status``)
+        :param default: value returned when the key is missing (also below a missing key or below None); if None,
+                        KeyError is raised instead
+        :return: the value
+        :raises KeyError: the key is missing and *default* is None
         """
-        keys = key.split('.')
-        d = copy.deepcopy(self.metadata)
-        while True:
-            try:
-                d = d[keys[0]]
-            except KeyError:
-                if default is not None:
-                    return default
-                raise
-            if len(keys) == 1:
-                return d
-            keys = keys[1:]
+        d = self._metadataPath(key)
+        if d is WithMetadata._MISSING:
+            if default is not None:
+                return default
+            raise KeyError(key)
+        # copy just the value (the whole metadata used to be deep-copied at every call)
+        return copy.deepcopy(d)
 
     def getAllMetadata(self):
         """
@@ -73,33 +88,20 @@ class WithMetadata(ObjectBase):
         # return copy.deepcopy(self.metadata)
         if self.metadata is None: return None
         return self.metadata.model_dump(mode='json')
-    
+
     def hasMetadata(self, key):
         """
-        Returns true if key defined
-        :param key: unique metadataID
+        Returns true if key defined (all keys on its path exist and none of the values on the way is None).
+
+        It used to raise TypeError for a key below None, and to give True for a key below a missing key if the last
+        key existed at a higher level (``Missing.Name`` with ``Name`` defined).
+
+        :param str key: the key, nested keys separated by dots
         :return: true if key defined, false otherwise
         :rtype: bool
         """
-        keys = key.split('.')
-        elem = self.getAllMetadata()
-        i = 0
-        i_last = len(keys)-1
-        for keyword in keys:
-            if i == i_last:
-                last = True
-            else:
-                last = False
+        return self._metadataPath(key) is not WithMetadata._MISSING
 
-            if not last:
-                if keyword in elem:
-                    elem = elem[keyword]
-            else:
-                return keyword in elem
-            i += 1
-
-        return False
-    
     def printMetadata(self, nonEmpty=False):
         """ 
         Print all metadata
@@ -110,33 +112,32 @@ class WithMetadata(ObjectBase):
         pprint.pprint(self.getAllMetadata())
 
     def setMetadata(self, key, val):
-        """ 
-        Sets metadata associated to given key
-        :param str key: unique metadataID
+        """
+        Sets metadata associated to given key; the value is validated (``validate_assignment`` of
+        :class:`mupif.meta.BaseMeta`).
+
+        Missing keys on the path are created (a declared nested model from an empty dictionary: one with required
+        fields, e.g. ``Solver``, cannot be created so, set it whole with :meth:`updateMetadata`); other keys at the
+        same level are kept. (``setMetadata('Foo.a', 1); setMetadata('Foo.b', 2)`` used to leave
+        ``Foo == {'b': 2}`` for a key ``Foo`` not declared.)
+
+        :param str key: the key, nested keys separated by dots
         :param val: any type
+        :raises pydantic.ValidationError: *val* is not valid for the field
+        :raises KeyError: a value on the path is neither a metadata model nor a dictionary
         """
         keys = key.split('.')
         elem = self.metadata
-        # print(f'{self.metadata=}')
-        i = 0
-        i_last = len(keys)-1
-        for keyword in keys:
-            if i == i_last:
-                last = True
-            else:
-                last = False
-
-            if not last:
-                if keyword in elem:
-                    elem = elem[keyword]
-                else:
-                    elem[keyword] = {}
-                    elem = elem[keyword]
-                if elem is None:
-                    raise KeyError(f'None object encountered {i=} {keyword=} when resolving {key=}')
-            else:
-                elem[keyword] = val
-            i += 1
+        for i, k in enumerate(keys[:-1]):
+            child = elem[k] if k in elem else None
+            if child is None:
+                elem[k] = {}
+                # read back: a declared nested model is created from the dictionary by validation
+                child = elem[k]
+            if not isinstance(child, (meta.BaseMeta, dict)):
+                raise KeyError(f'{".".join(keys[:i+1])} is a {type(child).__name__}, not metadata: cannot set {key}')
+            elem = child
+        elem[keys[-1]] = val
 
     @pydantic.validate_call
     def updateMetadata(self, md: meta.BaseMeta|dict|None):
