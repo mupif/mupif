@@ -40,3 +40,16 @@ def test_unknownClassName():
     with pytest.raises(ValueError, match='"Workflow".*not a database record'):
         mp.DbDictable.from_db_dict({'ClassName': 'Workflow'})
 
+
+@pytest.mark.parametrize('dialect', [None, 'edm'])
+def test_roundTrip(dialect):
+    'ConstantProperty, String and TemporalProperty survive to_db_dict/from_db_dict, also in the "edm" dialect.'
+    c, t, s = records()
+    c2 = mp.DbDictable.from_db_dict(c.to_db_dict(dialect=dialect), dialect=dialect)
+    assert isinstance(c2, mp.ConstantProperty) and (c2.getValue(), c2.getUnit(), c2.time) == (2.5, U.m, 1.*U.s)
+    t2 = mp.DbDictable.from_db_dict(t.to_db_dict(dialect=dialect), dialect=dialect)
+    assert isinstance(t2, mp.TemporalProperty) and t2.times.value.tolist() == t.times.value.tolist() and t2.quantity.value.tolist() == t.quantity.value.tolist()
+    s2 = mp.DbDictable.from_db_dict(s.to_db_dict(dialect=dialect), dialect=dialect)
+    assert isinstance(s2, mp.String) and s2.getValue() == 'abc'
+    if dialect == 'edm':
+        assert {'value', 'unit'} <= set(c.to_db_dict(dialect='edm')) and 'Value' not in c.to_db_dict(dialect='edm')
