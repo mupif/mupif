@@ -64,7 +64,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
-from .modelpackage import ModelPackageError, ModelPackageManifest, PackageRef, digest as archiveDigest, safeExtract
+from .modelpackage import MANIFEST_NAME, ModelPackageError, ModelPackageManifest, PackageRef, digest as archiveDigest, safeExtract
 
 try:
     import fcntl
@@ -84,6 +84,12 @@ def _hex(digest: str) -> str:
     if algo != 'sha256' or not sep or len(hexpart) != 64 or any(c not in '0123456789abcdef' for c in hexpart):
         raise ModelPackageError(f'Invalid package digest {digest!r} (expected sha256:<64 hex digits>)')
     return hexpart
+
+
+def manifestDifference(record: ModelPackageManifest, verified: ModelPackageManifest) -> str:
+    """Describe how a registry record differs from the verified manifest: ``field: record != archive``, ..."""
+    a, b = record.model_dump(), verified.model_dump()
+    return ', '.join(f'{k}: {a.get(k)!r} != {b.get(k)!r}' for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)) or 'none'
 
 
 def _dirSize(path: Path) -> int:
@@ -120,6 +126,18 @@ class PackageCache:
     def packageDir(self, ref: PackageRef) -> Path:
         """Return the directory the package of *ref* is (or will be) extracted to."""
         return self.directory / _hex(ref.digest) / 'package'
+
+    def verifiedManifest(self, ref: PackageRef) -> ModelPackageManifest:
+        """
+        Return the manifest of the extracted package of *ref*: the one in the archive verified by the digest (not
+        the registry's record of it, which may differ: see :meth:`get`).
+
+        :raises ModelPackageError: the package is not extracted, or its manifest is not valid
+        """
+        try:
+            return ModelPackageManifest.fromToml((self.packageDir(ref) / MANIFEST_NAME).read_bytes())
+        except OSError as e:
+            raise ModelPackageError(f'{ref.manifest.key()}: no manifest in the cache: {e}') from e
 
     def isReady(self, ref: PackageRef) -> bool:
         """Tell whether the package of *ref* is ready (a request would start without building)."""
@@ -211,8 +229,11 @@ class PackageCache:
         try:
             (tmp / 'package').mkdir(parents=True)
             manifest = safeExtract(data, tmp / 'package')
-            if manifest.key() != ref.manifest.key():
-                raise PackageBuildError(f'Archive contains package {manifest.key()}, expected {ref.manifest.key()}')
+            # the whole manifest: the record's runtime, entry point ... are what would be launched (only the key
+            # used to be compared, so a changed record ran something else under the archive's digest)
+            if manifest != ref.manifest:
+                raise PackageBuildError(f'The registry record of {ref.manifest.key()} differs from the manifest of its archive '
+                                        f'({manifestDifference(ref.manifest, manifest)}); refusing it')
             os.rename(tmp, entry)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

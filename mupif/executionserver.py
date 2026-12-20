@@ -92,9 +92,9 @@ import Pyro5.errors
 from . import modelserverbase
 from . import pyroutil
 from .launcher import ApptainerLauncher, Launcher, LocalPythonLauncher, PixiLauncher
-from .modelpackage import _ID_PATTERN, _VERSION_PATTERN, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef
+from .modelpackage import _ID_PATTERN, _VERSION_PATTERN, ModelPackageError, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef
 from .modelserver import ModelServer
-from .packagecache import PackageBuildError, PackageCache
+from .packagecache import PackageBuildError, PackageCache, manifestDifference
 
 log = logging.getLogger(__name__)
 
@@ -264,7 +264,7 @@ class ExecutionServer(ModelServer):
                 try:
                     ref = self.registry.resolve(modelID, version or None)
                     self._checkRunnable(ref.manifest)
-                    self._getPackage(ref)
+                    self._getPackage(ref)  # refuses a record differing from the archive
                     log.info(f'Prefetched model package {ref.manifest.key()}')
                 except Exception as e:
                     log.error(f'Prefetching model package {item} failed: {e}')
@@ -327,16 +327,33 @@ class ExecutionServer(ModelServer):
             self._launchers[ref.digest] = launcher
             return launcher
 
-    def _getPackage(self, ref: PackageRef) -> Path:
-        """Return the directory of the prepared package (getting it first, on demand)."""
+    def _getPackage(self, ref: PackageRef) -> tuple[Path, PackageRef]:
+        """
+        Return the directory of the prepared package (getting it first, on demand) and the reference to launch it by:
+        with the manifest of the verified archive.
+
+        The registry's record must equal the archive's manifest in full, also for a package ready in the cache (the
+        record may change later): the launcher used to be built from the record, of which only ID and version were
+        compared with the archive, so a changed record (``Runtime.Image``, ``Entrypoint``, ``RequiresHost``) ran
+        something else under the archive's digest.
+
+        :raises ModelServerCannotRunException: the package cannot be prepared, or its record differs from the archive
+        """
         def prepare(packageDir: Path, manifest: ModelPackageManifest):
-            self._launcherFor(ref, packageDir).prepare()
+            # (the cache has checked manifest == ref.manifest)
+            self._launcherFor(PackageRef(manifest=manifest, digest=ref.digest, location=ref.location), packageDir).prepare()
         try:
             packageDir = self.cache.get(ref, self.registry.download, prepare)
-        except PackageBuildError as e:
+            verified = self.cache.verifiedManifest(ref)
+        except (PackageBuildError, ModelPackageError) as e:
             raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: {e}') from e
-        self._markReady(ref)
-        return packageDir
+        if verified != ref.manifest:
+            raise modelserverbase.ModelServerCannotRunException(
+                f'{self.getNSName()}: the registry record of {ref.manifest.key()} ({ref.digest}) differs from the manifest of its '
+                f'archive ({manifestDifference(ref.manifest, verified)}); refusing it')
+        verifiedRef = PackageRef(manifest=verified, digest=ref.digest, location=ref.location)
+        self._markReady(verifiedRef)
+        return packageDir, verifiedRef
 
     @Pyro5.api.expose
     def allocateJob(self, user, *, remoteLogUri=None, ticket=None, modelID: Optional[str] = None, modelVersion: Optional[str] = None):
@@ -371,7 +388,9 @@ class ExecutionServer(ModelServer):
         except ModelPackageNotFound as e:
             raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: {e}') from e
         self._checkRunnable(ref.manifest)
-        packageDir = self._getPackage(ref)
+        packageDir, ref = self._getPackage(ref)
+        # launched by the verified manifest (equal to the record, checked by _getPackage)
+        self._checkRunnable(ref.manifest)
         spec = ModelServer.JobSpec(entrypoint=ref.manifest.Entrypoint, launcher=self._launcherFor(ref, packageDir))
         ret = self._allocateJob(user, remoteLogUri=remoteLogUri, ticket=ticket, spec=spec)
         jobID = ret[1]

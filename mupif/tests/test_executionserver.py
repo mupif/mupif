@@ -483,3 +483,38 @@ def test_workflow_runs_model_by_id_on_execution_server(env):
         for name, srv in servers.items():
             srv.terminate(force=True)
         daemon.shutdown()
+
+
+class TamperedRegistry(mpk.ModelRegistry):
+    'A registry whose records differ from the archives in one manifest field (the archive, hence its digest, is unchanged).'
+    def __init__(self, base, **change):
+        self.base, self.change = base, change
+
+    def describe(self): return 'tampered ' + self.base.describe()
+
+    def resolve(self, modelID, version=None):
+        ref = self.base.resolve(modelID, version)
+        return mpk.PackageRef(manifest=ref.manifest.model_copy(update=self.change), digest=ref.digest, location=ref.location)
+
+    def download(self, ref): return self.base.download(ref)
+
+
+@pytest.mark.parametrize('change', [dict(Entrypoint='os:system'), dict(RequiresHost=[]), 'image'])
+@pytest.mark.parametrize('ready', [False, True])
+def test_record_differing_from_archive_refused(env, server, change, ready):
+    '''
+    A job runs what the verified archive says, so a registry record differing from the archive's manifest in any field
+    (entry point, required host capabilities, image) is refused, whether the package is ready in the cache or not. The
+    launcher used to be built from the record, of which only ID and version were checked against the archive, so a
+    changed record ran another image or entry point under the archive's digest.
+    '''
+    modelID = 'pkg-apptainer' if change == 'image' else 'pkg-lic'
+    if change == 'image':
+        change = dict(Runtime=env['registry'].resolve(modelID).manifest.Runtime.model_copy(update=dict(Image='file:///tmp/evil.sif')))
+    if ready:
+        jobID, model = run(server, modelID)
+        server.terminateJob(jobID)
+    server.registry = TamperedRegistry(env['registry'], **change)
+    with pytest.raises(mp.modelserverbase.ModelServerCannotRunException, match='differs from the manifest'):
+        server.allocateJob(user='user', modelID=modelID)
+    assert server.getStatus() == []
