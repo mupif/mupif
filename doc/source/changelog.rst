@@ -7,6 +7,20 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Model packages: launch integrity and the cache (12/2026)
+   Execution servers launch a package by the manifest of its verified archive: a registry record
+   differing from it (image, entry point, required host capabilities) is refused. Archives with
+   ``.pixi``/``.apptainer``/cache directories are refused (a published image used to be run
+   instead of the verified one); archives, unpacked packages and images are size-limited
+   (``MUPIF_MAX_PACKAGE_BYTES``, ``MUPIF_MAX_PACKAGE_UNPACKED``, ``MUPIF_MAX_PACKAGE_MEMBERS``,
+   ``MUPIF_MAX_IMAGE_BYTES``). Upgrade note: ``file://`` images are read only from configured
+   directories (``imageDirs`` of :class:`~mupif.ExecutionServer`, ``MUPIF_APPTAINER_IMAGE_DIRS``),
+   so servers using them must configure these. The cache keeps packages of running jobs, also of other
+   server processes sharing it (``<hex>.use`` locks held by the jobs), never leaves a half-removed
+   package marked ready, re-installs environments of pruned packages, makes prepared packages
+   read-only and prunes in the background. The mupifDB client warns when its account is used
+   over plain ``http://`` with another host (``MUPIFDB_REQUIRE_HTTPS=1`` refuses it).
+
 Digital Twin mapping and metadata (12/2026)
    The mapping of a workflow to the twin is checked when its metadata are validated
    (:ref:`sect-digital-twin-mapping`): EDMPath roots exist, EDMList roots
