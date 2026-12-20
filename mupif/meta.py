@@ -290,7 +290,12 @@ class EDMMappingMeta(BaseMeta):
     ``createNew`` is an output root, created by each execution; the others are input roots, whose
     entities the user chooses for each execution. See the chapter "Digital twins and simulations" of
     the manual.
+
+    Unlike other metadata, unknown keys are refused: a misspelt key (``createfrom``) used to be accepted and
+    ignored, which silently made an output root an input root.
     '''
+    model_config = pydantic.ConfigDict(extra='forbid')
+
     Name: str = Field(description='Name of the root, the first element of EDMPath of inputs and outputs.')
     EDMEntity: str = Field(description='Entity type of the root (a type of the EDM schema).')
     DBName: str = Field(description='EDM database in which the root entities are stored.')

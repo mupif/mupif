@@ -55,6 +55,19 @@ class Meta_TestCase(unittest.TestCase):
         props=mp.meta.WorkflowMeta.model_json_schema()['properties']
         self.assertIn('EDMMapping',props)
 
+    def test_edmMapping_unknown_keys(self):
+        """
+        A misspelt key of an EDMMapping root is refused. ``{"createfrom": "BS_in"}`` used to be accepted and ignored,
+        which made the root an input root: the user was asked to choose an existing entity, and the outputs were
+        written into it.
+        """
+        base=dict(Name='w',ID='w',Description='d')
+        for bad in [dict(createfrom='BS_in'),dict(EDMlist=True),dict(CreateNew={})]:
+            with self.assertRaisesRegex(pydantic.ValidationError,'Extra inputs are not permitted'):
+                mp.meta.WorkflowMeta(**base,EDMMapping=[dict(Name='BS_in',EDMEntity='BridgeState',DBName='dms1'),dict(Name='BS_out',EDMEntity='BridgeState',DBName='dms1',**bad)])
+        # other metadata keeps accepting keys it does not declare
+        self.assertEqual(mp.meta.WorkflowMeta(**base,Custom=1).model_dump()['Custom'],1)
+
     def test_mergedDicts_is_recursive(self):
         """Updating one nested field keeps the other fields of the nested dictionary; other values are replaced."""
         a={'Name':'x','Execution':{'ID':'E1','Log_URI':'PYRO:obj_log@host:1','Status':'Instantiated'},'Tags':[1,2]}
