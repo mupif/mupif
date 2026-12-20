@@ -292,12 +292,20 @@ def _checkMember(info: zipfile.ZipInfo) -> None:
     """
     Reject archive members which would be extracted outside the target directory, or are links.
 
-    Same rule as mupifDB's workflow staging: no absolute paths, no ``..``, no drive letters.
+    Same rule as mupifDB's workflow staging: no absolute paths, no ``..``, no drive letters. Nor members in the
+    directories :func:`buildArchive` leaves out (:data:`ARCHIVE_EXCLUDE_DIRS`: installed environments, container
+    images, caches): the server creates those itself, and a published ``.apptainer/image.sif`` used to be run
+    instead of the verified image of the manifest.
     """
     name = info.filename
     path = PurePosixPath(name.replace('\\', '/'))
     if path.is_absolute() or '..' in path.parts or (path.parts and ':' in path.parts[0]):
         raise ModelPackageError(f'Unsafe path in model package archive: {name!r}')
+    # the directories containing the member (for a directory entry "a/.pixi/", .pixi itself)
+    dirs = path.parts if info.is_dir() else path.parts[:-1]
+    if (excluded := set(dirs) & ARCHIVE_EXCLUDE_DIRS):
+        raise ModelPackageError(f'Model package archive member {name!r} is in an excluded directory ({", ".join(sorted(excluded))}): '
+                                f'such directories are created by the execution server, never taken from the package')
     if stat.S_ISLNK(info.external_attr >> 16):
         raise ModelPackageError(f'Symbolic link in model package archive: {name!r}')
 

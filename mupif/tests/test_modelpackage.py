@@ -122,6 +122,20 @@ def test_safe_extract_refuses_links_and_missing_manifest(tmp_path):
         mpk.safeExtract(b'not a zip', tmp_path)
 
 
+@pytest.mark.parametrize('name', ['.apptainer/image.sif', '.pixi/envs/default/bin/python', 'sub/.git/config', '__pycache__/m.cpython-312.pyc'])
+def test_safe_extract_refuses_excluded_directories(tmp_path, name):
+    '''
+    Members in the directories buildArchive leaves out (installed environments, images, caches) are refused, nothing
+    is extracted: a published ".apptainer/image.sif" used to be run by ApptainerLauncher instead of the image the
+    manifest names and verifies.
+    '''
+    with pytest.raises(mpk.ModelPackageError, match='excluded directory'):
+        mpk.safeExtract(zipWith([(name, 'x')]), tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    # a file whose name only looks like one is fine
+    mpk.safeExtract(zipWith([('doc/.pixi-notes.txt', 'x')]), tmp_path)
+
+
 def test_directory_registry_resolves_latest_and_pinned(tmp_path):
     reg = tmp_path / 'reg'
     makePackage(reg / 'a1', version='1.9')
