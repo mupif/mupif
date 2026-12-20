@@ -357,6 +357,19 @@ def test_noResourcesExceptionOverPyro():
     assert mpl.isNoResourcesError(back)
 
 
+def test_cannotRunExceptionOverPyro():
+    '''
+    The cannot-run exception survives Pyro serialization as itself, with its message (why the server cannot run the
+    model, e.g. "No model package ... in ..."). It used to arrive as "unsupported serialized class", losing the reason.
+    '''
+    import Pyro5.serializers
+    ser = Pyro5.serializers.serializers['serpent']
+    e = mp.modelserverbase.ModelServerCannotRunException('exec: No model package demo01@1.0 in registry')
+    back = ser.loads(ser.dumps(e))
+    assert type(back) is mp.modelserverbase.ModelServerCannotRunException
+    assert back.args == ('exec: No model package demo01@1.0 in registry',) and mpl.isCannotRunError(back)
+
+
 # --- execution servers -----------------------------------------------------------------------------
 
 EXEC_ENTRIES = dict(NS_ENTRIES, **{

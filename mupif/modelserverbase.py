@@ -108,6 +108,8 @@ def _registerExceptionWithPyro(c):
 
 
 _registerExceptionWithPyro(ModelServerNoResourcesException)
+# (it was not registered: it arrived as "unsupported serialized class", without the reason the server gave)
+_registerExceptionWithPyro(ModelServerCannotRunException)
 
 
 
