@@ -578,7 +578,12 @@ class ModelServer (modelserverbase.ModelServerBase):
             # get model metadta remotely; a model which does not answer is not waited for for ever
             with Pyro5.api.Proxy(uri) as model:
                 model._pyroTimeout = self.jobStartTimeout
-                timeout = model.getMetadata('Timeout')
+                # Timeout, or the deprecated Execution.Timeout (see mupif.meta.effectiveTimeout)
+                timeout = model.getMetadata('Timeout', 0) or 0
+                if not timeout > 0:
+                    timeout = model.getMetadata('Execution.Timeout', 0) or 0
+                    if timeout > 0:
+                        log.warning(f'Job {jobID}: the model declares the deprecated Execution.Timeout ({timeout} s); declare Timeout instead.')
         except Exception as e:
             log.exception(e)
             # the job is not handed out nor recorded in activeJobs: nobody would ever

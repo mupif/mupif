@@ -50,6 +50,13 @@ class TimeoutModel(mp.Model):
         time.sleep(10)
 
 @Pyro5.api.expose
+class ExecutionTimeoutModel(mp.Model):
+    'A model declaring its timeout (1 s) only as the deprecated Execution.Timeout.'
+    def __init__(self,metadata=None):
+        super().__init__()
+        self.updateMetadata({'Execution':{'Timeout':1}})
+
+@Pyro5.api.expose
 class StubbornTimeoutModel(mp.Model):
     'A model with a 1 s timeout whose job ignores SIGTERM (it blocks the signal); normal in the model server itself.'
     def __init__(self,metadata=None):
@@ -513,6 +520,24 @@ class ModelServer_TestCase(unittest.TestCase):
         self.assertIsNotNone(proc.poll())
         self.assertEqual(jobManTime.getNumberOfFreeJobs(),1)
         jobManTime.terminate()
+
+    def test_executionTimeoutHonoured(self):
+        '''
+        A model declaring only Execution.Timeout (as the schema used to say) is stopped after it; the model server
+        read only the top-level Timeout, so such a model ran for ever.
+        '''
+        cls=self.__class__
+        srv=mp.ModelServer(ns=cls.ns,appName='appExecTimeout',workDir=cls.tmp,appClass=ExecutionTimeoutModel,maxJobs=1)
+        uri=cls.daemon.register(srv)
+        srv.registerPyro(daemon=cls.daemon,ns=cls.ns,uri=uri,appName=srv.appName,exclusiveDaemon=False)
+        retCode,jobId,port=srv.allocateJob(user='user')
+        self.assertEqual(srv.activeJobs[jobId].timeout,1)
+        proc=srv.activeJobs[jobId].proc
+        deadline=time.time()+15
+        while time.time()<deadline and (srv.getStatus() or srv.getNumberOfFreeJobs()!=1): time.sleep(0.1)
+        self.assertEqual(srv.getStatus(),[])
+        self.assertIsNotNone(proc.poll())
+        srv.terminate()
 
     def test_timeoutStopsStubbornJob(self):
         """

@@ -288,8 +288,7 @@ class Workflow(model.Model):
         :param bool runInBackground: optional argument, default False. If True, the solution will run in background (in separate thread or remotely).
 
         """
-        self.setMetadata('Status', 'Running')
-        self.setMetadata('Progress', 0.)
+        self._setExecutionState(Status='Running', Progress=0.)
 
         time = 0.*U.s
         timeStepNumber = 0
@@ -309,14 +308,13 @@ class Workflow(model.Model):
             log.debug("Step %g: t=%g dt=%g" % (timeStepNumber, time.inUnitsOf(U.s).getValue(), dt.inUnitsOf(U.s).getValue()))
             # print("Step %g: t=%g dt=%g" % (timeStepNumber, time.inUnitsOf(U.s).getValue(), dt.inUnitsOf(U.s).getValue()))
 
-            # Estimate progress
-            self.setMetadata('Progress', 100*time.inUnitsOf(U.s).getValue()/self._exec_targetTime.inUnitsOf(U.s).getValue())
+            # progress: a fraction 0...1, as ExecutionMeta.Progress (it used to be written in percent)
+            self._setExecutionState(Progress=time.inUnitsOf(U.s).getValue()/self._exec_targetTime.inUnitsOf(U.s).getValue())
             
             self.solveStep(istep)
             self.finishStep(istep)
 
-        self.setMetadata('Status', 'Finished')
-        self.setMetadata('Date_time_end', timeTime.strftime("%Y-%m-%d %H:%M:%S", timeTime.gmtime()))
+        self._setExecutionState(Status='Finished', Progress=1., Date_time_end=timeTime.strftime("%Y-%m-%d %H:%M:%S", timeTime.gmtime()))
 
     def set(self, obj, objectID=""):
         if obj.isInstance(Property):

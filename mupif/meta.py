@@ -136,10 +136,32 @@ class ExecutionMeta(BaseMeta):
     Progress: float = Field(-1,description='Floating progress in range 0…1; may be set by the workflow, but is not mandatory. Ignored if negative.')
     Date_time_start: str = Field('',description='Automatically set in Workflow')
     Date_time_end: str = Field('',description='Automatically set in Workflow')
-    Timeout: int = Field(0,description='Maximum runtime in seconds; unlimited if non-positive')
+    Timeout: int = Field(0,description='Deprecated: use Timeout at the top level of the metadata (a declaration of the model or workflow, not runtime state); read only if that is not set, see effectiveTimeout.')
     Username: str = Field('',description='Automatically set in Model and Workflow')
     Hostname: str = Field('',description='Automatically set in Model and Workflow')
     ExecutionProfileIndex: int = -1
+
+
+def effectiveTimeout(md) -> int:
+    '''
+    The maximum run time (seconds) declared by metadata *md*: ``Timeout`` (top level) if positive, else the
+    deprecated ``Execution.Timeout`` (with a :class:`DeprecationWarning`), else 0 (no limit).
+
+    The schema used to declare only ``Execution.Timeout``, while the model server and MuPIF DB read ``Timeout``: a
+    workflow following the schema got no timeout.
+
+    :param md: metadata (a dictionary or :class:`BaseMeta`)
+    :rtype: int
+    '''
+    if isinstance(md, pydantic.BaseModel): md = md.model_dump()
+    top = md.get('Timeout') or 0
+    if top > 0: return int(top)
+    ex = (md.get('Execution') or {}).get('Timeout') or 0
+    if ex > 0:
+        import warnings
+        warnings.warn('Execution.Timeout is deprecated: declare Timeout at the top level of the metadata', DeprecationWarning, stacklevel=2)
+        return int(ex)
+    return 0
 
 
 #: grammar of ``EDMPath`` (:attr:`IOMeta.EDMPath`): ``root(.attribute([index])?)+``; group ``root`` is the root name.
