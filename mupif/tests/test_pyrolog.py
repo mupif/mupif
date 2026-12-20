@@ -131,10 +131,15 @@ def test_unreachableReceiverDoesNotSlowLogging():
         for i in range(1000):
             sender.warning('record %d', i)
         assert time.time() - t0 < 1
+        # the records are dropped once the first send has failed: at once on Linux, after about 2 s on Windows
+        # (which tries a refused local connection again before giving up)
+        deadline = time.time() + 15
+        while handler.dropped == 0 and time.time() < deadline:
+            time.sleep(0.05)
+        assert handler.dropped > 0
     finally:
         sender.removeHandler(handler)
         handler.close()
-    assert handler.dropped > 0
 
 
 def test_droppedRecordsReported(receiver):

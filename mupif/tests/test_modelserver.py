@@ -984,12 +984,17 @@ def test_remoteModelTerminatesJobOnce(old):
 
 def test_jobArgsNotOnCommandLine(tmp_path):
     'The arguments of a job are in a file readable by its owner only, removed once read; the command line has only its path (they used to be pickled onto it).'
-    args=mp.ModelServer.SpawnedProcessArgs(uriFileName=str(tmp_path/'_mupif_uri'),nsUri='PYRO:Pyro.NameServer@127.0.0.1:9',appName='app',
+    # non-ASCII text (as in a job directory C:\Users\Bořek\...): the file is UTF-8 whatever the locale (cp1252,
+    # the default on Windows, cannot write "ř")
+    args=mp.ModelServer.SpawnedProcessArgs(uriFileName=str(tmp_path/'_mupif_uri'),nsUri='PYRO:Pyro.NameServer@127.0.0.1:9',appName='Bořek',
                                            jobID='1@app',cwd=str(tmp_path),entrypoint='mupif.tests.testApp:testApp')
     path=str(tmp_path/mp.ModelServer.SpawnedProcessArgs.fileName)
     (tmp_path/mp.ModelServer.SpawnedProcessArgs.fileName).write_text('stale')
     args.toFile(path)
-    assert os.stat(path).st_mode&0o777==0o600
+    if os.name=='posix': # Windows has no such permission bits (access is by ACL)
+        assert os.stat(path).st_mode&0o777==0o600
+    with open(path,'rb') as f:
+        assert 'Bořek'.encode('utf-8') in f.read()
     assert mp.ModelServer.SpawnedProcessArgs.fromFile(path)==args
     assert not os.path.exists(path)
     # a class given to the model server reaches the job by its name

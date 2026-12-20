@@ -237,7 +237,9 @@ class ModelServer (modelserverbase.ModelServerBase):
             except FileNotFoundError:
                 pass
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-            with os.fdopen(fd, 'w') as f:
+            # UTF-8 whatever the locale: the JSON keeps non-ASCII characters (e.g. of the job directory), which
+            # the default encoding on Windows (cp1252) cannot always write
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(self.model_dump_json())
 
         @classmethod
@@ -248,7 +250,7 @@ class ModelServer (modelserverbase.ModelServerBase):
             :param path: the file
             :return: the arguments
             """
-            with open(path) as f:
+            with open(path, encoding='utf-8') as f:
                 ret = cls.model_validate_json(f.read())
             os.unlink(path)
             return ret
@@ -563,7 +565,8 @@ class ModelServer (modelserverbase.ModelServerBase):
                 else:
                     time.sleep(.1)
             else:
-                with open(jobLogName, 'r') as f:
+                # the job's output, in whatever encoding: must not fail the error report
+                with open(jobLogName, 'r', encoding='utf-8', errors='replace') as f:
                     jobLogText = f.read()
                 log.error('This is the subprocess log file contents: \n'+jobLogText)
                 raise RuntimeError(f'Timeout waiting {tMax}s for URI from spawned process'+(f' (process died meanwhile with exit status {proc.returncode})' if proc.poll() else '')+'. The process log inline follows:\n'+jobLogText)

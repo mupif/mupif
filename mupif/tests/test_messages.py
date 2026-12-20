@@ -25,7 +25,7 @@ def _messageCalls(tree):
 def test_noPlaceholdersInPlainStrings():
     bad = []
     for path in sorted(pathlib.Path(mupif.__file__).parent.glob('*.py')):
-        tree = ast.parse(path.read_text(), str(path))
+        tree = ast.parse(path.read_text(encoding='utf-8'), str(path))
         for call in _messageCalls(tree):
             if call.args and isinstance(a := call.args[0], ast.Constant) and isinstance(a.value, str) and PLACEHOLDER.search(a.value):
                 bad.append(f'{path.name}:{call.lineno}: {a.value!r}')
