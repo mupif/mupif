@@ -61,6 +61,7 @@ import contextlib
 import logging
 import os
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -93,6 +94,37 @@ def manifestDifference(record: ModelPackageManifest, verified: ModelPackageManif
     """Describe how a registry record differs from the verified manifest: ``field: record != archive``, ..."""
     a, b = record.model_dump(), verified.model_dump()
     return ', '.join(f'{k}: {a.get(k)!r} != {b.get(k)!r}' for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)) or 'none'
+
+
+#: directories of a package written by its environment or launcher, which stay writable (see :func:`_makeReadOnly`)
+WRITABLE_DIRS = frozenset({'.pixi', '.apptainer'})
+
+
+def _makeReadOnly(packageDir: Path) -> None:
+    """
+    Remove the write permission of the files and directories of a prepared package, except :data:`WRITABLE_DIRS`:
+    a job writing into a cached package (its own or another one) fails, instead of changing what later jobs run
+    under the same digest. Jobs run as the server's user, who may restore the permission: this guards against
+    mistakes, it is no isolation (that needs separate users).
+    """
+    noWrite = ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH)
+    for root, dirs, files in os.walk(packageDir):
+        dirs[:] = [d for d in dirs if not (Path(root) == packageDir and d in WRITABLE_DIRS)]
+        for f in files:
+            p = os.path.join(root, f)
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode & noWrite)
+    # directories last (bottom-up), so that their files could still be changed above
+    for root, dirs, files in os.walk(packageDir, topdown=False):
+        if any(part in WRITABLE_DIRS for part in Path(root).relative_to(packageDir).parts[:1]):
+            continue
+        os.chmod(root, os.lstat(root).st_mode & noWrite)
+
+
+def _makeWritable(path: Path) -> None:
+    """Give the owner write permission on the directories below *path* again (to delete them)."""
+    for root, dirs, files in os.walk(path):
+        os.chmod(root, os.lstat(root).st_mode | stat.S_IWUSR)
 
 
 def _dirSize(path: Path) -> int:
@@ -161,6 +193,7 @@ class PackageCache:
         self._inUse: dict[str, int] = {}
         # entries a prune renamed away and did not finish deleting (a crash): nobody uses them
         for trash in self.directory.glob('.trash-*'):
+            _makeWritable(trash)
             shutil.rmtree(trash, ignore_errors=True)
 
     def packageDir(self, ref: PackageRef) -> Path:
@@ -320,6 +353,7 @@ class PackageCache:
         if entry.exists():
             # left over by a failed or interrupted build: start afresh
             log.warning(f'Removing incomplete cache entry {entry}')
+            _makeWritable(entry)
             shutil.rmtree(entry)
         t0 = time.monotonic()
         data = download(ref)
@@ -344,7 +378,10 @@ class PackageCache:
         t1 = time.monotonic()
         try:
             prepare(entry / 'package', manifest)
+            if os.name == 'posix':
+                _makeReadOnly(entry / 'package')
         except Exception:
+            _makeWritable(entry)
             shutil.rmtree(entry, ignore_errors=True)
             raise
         # under another name, then renamed: a crash while writing leaves the entry not ready (not "ready" and empty)
@@ -402,4 +439,5 @@ class PackageCache:
                 (self.directory / f'{entry.name}{suffix}').unlink()
             except FileNotFoundError:
                 pass
+        _makeWritable(trash)
         shutil.rmtree(trash)

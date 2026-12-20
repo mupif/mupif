@@ -208,3 +208,25 @@ def test_package_held_by_another_process(tmp_path, registry):
         job.kill()
         job.wait()
     assert cache.prune() == [ref.digest]
+
+
+@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='permissions (root ignores them)')
+def test_package_tree_read_only(tmp_path, registry):
+    '''
+    Once prepared, the package files are read-only (the installed environment, .pixi, is not): a job writing into a
+    cached package (its own or another one) fails instead of changing what later jobs run under the same digest. (Jobs
+    run as the server's user, who could make them writable again: a guard against mistakes, not an isolation.) Prune
+    still removes the entry.
+    '''
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    p = cache.get(ref, c.download, c.prepare)
+    with pytest.raises(PermissionError):
+        open(p / 'mymodel' / 'model.py', 'a')
+    with pytest.raises(PermissionError):
+        (p / 'mymodel' / 'evil.py').write_text('x')
+    with pytest.raises(PermissionError):
+        (p / 'new.py').write_text('x')
+    (p / '.pixi' / 'state').write_text('the environment stays writable')
+    assert cache.prune() == [ref.digest] and not (tmp_path / 'cache' / ref.digest[7:]).exists()
