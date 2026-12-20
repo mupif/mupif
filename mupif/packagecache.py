@@ -35,6 +35,8 @@ Layout of the cache directory::
                                     once prepared (environments contain absolute paths)
     <cache>/<sha256 hex>/ready      written when the package is prepared; its mtime is the last use
     <cache>/<sha256 hex>.lock       lock file (several server processes may share the cache)
+    <cache>/.tmp-*                  an entry being extracted
+    <cache>/.trash-*                an entry being removed (renamed first: never half deleted and ready)
 
 A package is identified by its **digest**: published content never changes, so a ready entry never
 becomes stale, and two versions with the same content share one entry.
@@ -122,6 +124,9 @@ class PackageCache:
         self._locks: dict[str, threading.Lock] = {}
         #: digest -> (time.monotonic() of the failure, message)
         self._failures: dict[str, tuple[float, str]] = {}
+        # entries a prune renamed away and did not finish deleting (a crash): nobody uses them
+        for trash in self.directory.glob('.trash-*'):
+            shutil.rmtree(trash, ignore_errors=True)
 
     def packageDir(self, ref: PackageRef) -> Path:
         """Return the directory the package of *ref* is (or will be) extracted to."""
@@ -164,19 +169,34 @@ class PackageCache:
 
     @contextlib.contextmanager
     def _locked(self, hexd: str):
-        """Hold the lock of one package: the thread lock, then the lock file (other processes)."""
+        """
+        Hold the lock of one package: the thread lock, then the lock file (other processes).
+
+        A lock file may be removed by its holder (:meth:`prune` removes those of the entries it removes): a lock
+        taken on a file which is no longer the one at its path is retried on the new file.
+        """
         with self._lock:
             lock = self._locks.setdefault(hexd, threading.Lock())
         with lock:
             if fcntl is None:
                 yield
                 return
-            with open(self.directory / f'{hexd}.lock', 'a') as lf:
-                fcntl.flock(lf, fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lf, fcntl.LOCK_UN)
+            path = self.directory / f'{hexd}.lock'
+            while True:
+                with open(path, 'a') as lf:
+                    fcntl.flock(lf, fcntl.LOCK_EX)
+                    try:
+                        current = os.stat(path).st_ino
+                    except FileNotFoundError:
+                        current = None
+                    if current != os.fstat(lf.fileno()).st_ino:
+                        fcntl.flock(lf, fcntl.LOCK_UN)
+                        continue  # removed (and maybe created again) meanwhile
+                    try:
+                        yield
+                    finally:
+                        fcntl.flock(lf, fcntl.LOCK_UN)
+                    return
 
     def get(self, ref: PackageRef, download: Callable[[PackageRef], bytes], prepare: Callable[[Path, ModelPackageManifest], None]) -> Path:
         """
@@ -244,7 +264,10 @@ class PackageCache:
         except Exception:
             shutil.rmtree(entry, ignore_errors=True)
             raise
-        (entry / 'ready').write_text(f'{ref.manifest.key()} {ref.digest}\n')
+        # under another name, then renamed: a crash while writing leaves the entry not ready (not "ready" and empty)
+        tmpReady = entry / f'.ready-{uuid.uuid4().hex}'
+        tmpReady.write_text(f'{ref.manifest.key()} {ref.digest}\n')
+        os.replace(tmpReady, entry / 'ready')
         log.info(f'Model package {ref.manifest.key()} prepared in {time.monotonic()-t1:.1f} s')
         return entry / 'package'
 
@@ -271,8 +294,24 @@ class PackageCache:
             if entry.name in keepHex:
                 continue
             with self._locked(entry.name):
-                shutil.rmtree(entry, ignore_errors=True)
+                if not (entry / 'ready').exists():
+                    continue  # removed or being rebuilt meanwhile
+                self._remove(entry)
             total -= size
             removed.append('sha256:' + entry.name)
             log.info(f'Model package sha256:{entry.name} removed from the cache (least recently used)')
         return removed
+
+    def _remove(self, entry: Path) -> None:
+        """
+        Remove a cache entry and its lock file (its lock held): first renamed away (``.trash-*``), so that a crash
+        while deleting never leaves an entry marked ready with part of its files gone (the old prune deleted in place,
+        and every later job of the package failed); leftovers are removed when the cache is opened.
+        """
+        trash = self.directory / f'.trash-{uuid.uuid4().hex}'
+        os.rename(entry, trash)
+        try:
+            (self.directory / f'{entry.name}.lock').unlink()
+        except FileNotFoundError:
+            pass
+        shutil.rmtree(trash)

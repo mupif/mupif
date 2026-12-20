@@ -122,3 +122,52 @@ def test_prune_lru_keeps_in_use(tmp_path, registry):
     assert cache.prune(keep=[b.digest]) == [a.digest]
     assert not cache.isReady(a) and cache.isReady(b)
     assert PackageCache(tmp_path / 'cache2').prune() == []  # no limit: never prunes
+
+
+def test_interrupted_prune_leaves_no_broken_ready_entry(tmp_path, registry, monkeypatch):
+    '''
+    A prune interrupted while deleting (a crash, a full disk) never leaves an entry marked ready with part of its files
+    gone: the entry is renamed away first, and the next request builds it again. The old prune deleted in place, so
+    an interrupted prune left "ready" with the package half deleted, and every later job failed. Leftovers are removed
+    when the cache is opened again.
+    '''
+    import shutil
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    cache.get(ref, c.download, c.prepare)
+    realRmtree = shutil.rmtree
+
+    def interrupted(path, *a, **kw):
+        # deletes the package files, then "crashes" before the rest
+        realRmtree(os.path.join(path, 'package'))
+        raise KeyboardInterrupt('crash while pruning')
+    monkeypatch.setattr(packagecache.shutil, 'rmtree', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cache.prune()
+    monkeypatch.setattr(packagecache.shutil, 'rmtree', realRmtree)
+    assert not cache.isReady(ref) and ref.digest not in cache.readyPackages()
+    p = cache.get(ref, c.download, c.prepare)
+    assert (p / 'mymodel' / 'model.py').exists() and c.downloads == 2
+    # the half-deleted rest is removed when the cache is opened again; so is the lock file of a pruned entry
+    assert any(e.name.startswith('.trash-') for e in cache.directory.iterdir())
+    PackageCache(tmp_path / 'cache')
+    assert not any(e.name.startswith('.trash-') for e in cache.directory.iterdir())
+    cache.prune()
+    assert sorted(e.name for e in cache.directory.iterdir()) == []
+
+
+def test_ready_written_atomically(tmp_path, registry, monkeypatch):
+    'The ready file is written under another name and renamed: a crash while writing it leaves the entry not ready.'
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache')
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    realReplace = os.replace
+    monkeypatch.setattr(packagecache.os, 'replace', lambda *a: (_ for _ in ()).throw(KeyboardInterrupt('crash')))
+    with pytest.raises(KeyboardInterrupt):
+        cache.get(ref, c.download, c.prepare)
+    monkeypatch.setattr(packagecache.os, 'replace', realReplace)
+    assert not cache.isReady(ref)
+    assert cache.get(ref, c.download, c.prepare) and cache.isReady(ref) and cache.readyPackages() == {ref.digest: 'my-model@1'}
