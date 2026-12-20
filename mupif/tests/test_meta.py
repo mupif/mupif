@@ -55,6 +55,20 @@ class Meta_TestCase(unittest.TestCase):
         props=mp.meta.WorkflowMeta.model_json_schema()['properties']
         self.assertIn('EDMMapping',props)
 
+    def test_edmPath_grammar(self):
+        """
+        EDMPath addresses one value: attributes, each with at most one integer index. Several indices, slices, filters
+        (which select lists), unbalanced brackets and empty attributes used to be accepted, and failed only when the
+        execution ran.
+        """
+        io=dict(Type='mupif.Property',Type_ID='FID_Temperature',Name='T',ValueType='Scalar',Units='K')
+        for good in ['BS_in.bridge.segments[0].crossSection.width','BS_out.segmentStates[0].midspanDeflection',
+                     'BS_in.beam.length','BS.s[-1].x','BS.s[+1].x','BS.x']:
+            self.assertEqual(mp.meta.IOMeta(**io,EDMPath=good).EDMPath,good)
+        for bad in ['BS.segments[:]','BS.s[1,0]','BS.s[1,]','BS.s[2:-2]','BS.s[::-1]','BS.s[:|length["value"]>10]',
+                    'BS.s[0','BS.s0]','BS.s[0]]','BS..x','BS.x.','BS.s[0][1]','BS.s[a]','BS[0].x','BS.s[ 0]','BS.1x']:
+            with self.assertRaisesRegex(pydantic.ValidationError,'EDMPath',msg=bad): mp.meta.IOMeta(**io,EDMPath=bad)
+
     def test_edmMapping_unknown_keys(self):
         """
         A misspelt key of an EDMMapping root is refused. ``{"createfrom": "BS_in"}`` used to be accepted and ignored,

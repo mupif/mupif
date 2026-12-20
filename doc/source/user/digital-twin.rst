@@ -191,8 +191,9 @@ A workflow is connected to the twin by its metadata (:numref:`sect-workflow-dev`
    workflow metadata and described in its schema (:numref:`sect-schemas-doc`).
 ``EDMPath`` (in each input and output)
    The path of the value, starting with the name of a root entity, in dot notation. It addresses
-   one value: wildcards (several indices, slices) are not supported here; to map an input or output
-   to many entities, use an ``EDMList`` root.
+   one value: each attribute has at most one integer index (``segments[0]``); several indices,
+   slices and filters are not supported here, and are refused when the metadata are validated. To
+   map an input or output to many entities, use an ``EDMList`` root.
 
 Adapted from the bridge example of the 2024 paper (shortened): the workflow reads its inputs from
 the state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:

@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import re
 import pydantic
 from pydantic import Field, BeforeValidator
 from typing import Optional, Any, Literal, Union, List, Literal, Annotated, Union
@@ -141,6 +142,11 @@ class ExecutionMeta(BaseMeta):
     ExecutionProfileIndex: int = -1
 
 
+#: grammar of ``EDMPath`` (:attr:`IOMeta.EDMPath`): ``root(.attribute([index])?)+``; group ``root`` is the root name.
+#: Attributes and indices as parsed by MuPIF DB (``mupifDB.api.edm.dms3._parse_path``), without its multi-indices, slices and filters.
+EDMPATH_RE = re.compile(r'(?P<root>[A-Za-z_][A-Za-z0-9_]*)(\.[A-Za-z_][A-Za-z0-9_]*(\[[+-]?[0-9]+\])?)+')
+
+
 class IOMeta(BaseMeta):
     Type: Literal[
         'mupif.Property',
@@ -175,11 +181,17 @@ class IOMeta(BaseMeta):
 
     @pydantic.field_validator('EDMPath')
     @classmethod
-    def _edmPath_root(cls, v):
-        '''``EDMPath`` must start with the name of a root and a dot, followed by the path from the root.'''
+    def _edmPath_grammar(cls, v):
+        '''
+        ``EDMPath`` (:data:`EDMPATH_RE`) is the name of a root, a dot and the path from the root in dot notation,
+        addressing one value: attributes, each with at most one integer index (``segments[0]``, ``segments[-1]``).
+        Several indices, slices and filters select lists, which an input or output cannot be mapped to (use an
+        ``EDMList`` root instead). Whether the root exists is checked by :class:`WorkflowMeta`.
+        '''
         if v is None: return v
-        root, dot, rest = v.partition('.')
-        if not root.isidentifier() or not rest: raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root> (e.g. "BS_in.bridge.length").')
+        if not EDMPATH_RE.fullmatch(v):
+            raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root>, each attribute with at most one integer index '
+                             f'(e.g. "BS_in.bridge.segments[0].length"); several indices, slices and filters are not supported.')
         return v
 
     @pydantic.model_validator(mode='after')
