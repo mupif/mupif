@@ -131,6 +131,9 @@ class ModelServer (modelserverbase.ModelServerBase):
         entrypoint: typing.Optional[str] = None
         #: starts the job process (see :mod:`mupif.launcher`)
         launcher: typing.Optional[Launcher] = None
+        #: descriptors the job process inherits (POSIX), e.g. the lock holding its model package in use
+        #: (:class:`mupif.packagecache.PackageUse`)
+        passFds: tuple = ()
 
     ticketExpireTimeout = 10
     #: seconds allocateJob waits for a spawned job to report its URI; a job not ready by then is killed
@@ -552,7 +555,8 @@ class ModelServer (modelserverbase.ModelServerBase):
             group = os.name == 'posix'
             # the job writes into the log; the server's descriptor is closed at once (it used to stay open, one per job)
             with open(jobLogName, 'w') as jobLog:
-                proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env, start_new_session=group)
+                proc = subprocess.Popen(cmd, stdout=jobLog, stderr=subprocess.STDOUT, env=env, start_new_session=group,
+                                        pass_fds=tuple(spec.passFds) if os.name == 'posix' else ())
             proc._mupifGroup = group
             t0 = time.time()
             tMax = self.jobStartTimeout

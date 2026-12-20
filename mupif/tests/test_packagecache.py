@@ -171,3 +171,40 @@ def test_ready_written_atomically(tmp_path, registry, monkeypatch):
     monkeypatch.setattr(packagecache.os, 'replace', realReplace)
     assert not cache.isReady(ref)
     assert cache.get(ref, c.download, c.prepare) and cache.isReady(ref) and cache.readyPackages() == {ref.digest: 'my-model@1'}
+
+
+def test_package_in_use_not_pruned(tmp_path, registry):
+    '''
+    A package held in use (acquire: by a job, from the moment it is got) is not removed by a prune of this cache object
+    nor of another one on the same directory (another server process); released, it is. prune used to know only the
+    packages its caller listed, so another process sharing the cache, or a prune between getting a package and
+    registering its job, deleted a package in use.
+    '''
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    other = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    path, use = cache.acquire(ref, c.download, c.prepare)
+    assert path == cache.packageDir(ref) and use.fileno() >= 0
+    assert cache.prune() == [] and other.prune() == [] and cache.isReady(ref)
+    use.close()
+    use.close()  # idempotent
+    assert other.prune() == [ref.digest] and not cache.isReady(ref)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='inter-process locks need flock')
+def test_package_held_by_another_process(tmp_path, registry):
+    'A package held by another process (a job which inherited the descriptor) survives prunes until that process ends.'
+    import subprocess, sys
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    path, use = cache.acquire(ref, c.download, c.prepare)
+    job = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], pass_fds=[use.fileno()])
+    try:
+        use.close()  # the server's copy closed: the job holds the package alone
+        assert cache.prune() == [] and cache.isReady(ref)
+    finally:
+        job.kill()
+        job.wait()
+    assert cache.prune() == [ref.digest]

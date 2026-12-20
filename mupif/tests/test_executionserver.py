@@ -518,3 +518,19 @@ def test_record_differing_from_archive_refused(env, server, change, ready):
     with pytest.raises(mp.modelserverbase.ModelServerCannotRunException, match='differs from the manifest'):
         server.allocateJob(user='user', modelID=modelID)
     assert server.getStatus() == []
+
+
+def test_package_of_running_job_not_pruned(env, server):
+    '''
+    The package of a running job is not removed by a prune of another server process sharing the cache (here: another
+    cache object on the same directory); once the job ended, it is. Prune used to know only the jobs of its own server,
+    so another server deleted the package under a running job.
+    '''
+    jobID, model = run(server, 'pkg-python')
+    ref = env['registry'].resolve('pkg-python')
+    other = mp.packagecache.PackageCache(server.cache.directory, maxBytes=0)
+    assert other.prune() == [] and server.cache.isReady(ref)
+    assert model.where()['file'].startswith(str(server.cache.packageDir(ref)))
+    server.terminateJob(jobID)
+    server._releaseFinishedJobs()
+    assert ref.digest in other.prune() and not server.cache.isReady(ref)

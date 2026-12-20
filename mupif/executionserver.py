@@ -94,7 +94,7 @@ from . import pyroutil
 from .launcher import ApptainerLauncher, Launcher, LocalPythonLauncher, PixiLauncher
 from .modelpackage import _ID_PATTERN, _VERSION_PATTERN, ModelPackageError, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef
 from .modelserver import ModelServer
-from .packagecache import PackageBuildError, PackageCache, manifestDifference
+from .packagecache import PackageBuildError, PackageCache, PackageUse, manifestDifference
 
 log = logging.getLogger(__name__)
 
@@ -190,6 +190,8 @@ class ExecutionServer(ModelServer):
         self._launchersLock = threading.Lock()
         #: job ID -> package the job runs (kept for finished jobs, too: the last :attr:`maxJobPackages` of them)
         self._jobPackages: collections.OrderedDict[str, PackageRef] = collections.OrderedDict()
+        #: job ID -> its package held in use (not pruned; also held by the job process itself), until the job ended
+        self._jobUses: dict[str, PackageUse] = {}
         self.prefetch = list(prefetch)
         #: ready packages: digest -> ``<ID>@<Version>``; advertised as nameserver tags. Packages
         #: prepared by earlier runs of the server are ready at once.
@@ -327,7 +329,7 @@ class ExecutionServer(ModelServer):
             self._launchers[ref.digest] = launcher
             return launcher
 
-    def _getPackage(self, ref: PackageRef) -> tuple[Path, PackageRef]:
+    def _getPackage(self, ref: PackageRef, hold: bool = False) -> tuple[Path, PackageRef, Optional[PackageUse]]:
         """
         Return the directory of the prepared package (getting it first, on demand) and the reference to launch it by:
         with the manifest of the verified archive.
@@ -337,23 +339,35 @@ class ExecutionServer(ModelServer):
         compared with the archive, so a changed record (``Runtime.Image``, ``Entrypoint``, ``RequiresHost``) ran
         something else under the archive's digest.
 
+        :param hold: hold the package in use (:meth:`mupif.packagecache.PackageCache.acquire`): not pruned until the
+                     returned use is released
+        :return: the package directory, the reference with the verified manifest, the use (None without *hold*)
         :raises ModelServerCannotRunException: the package cannot be prepared, or its record differs from the archive
         """
         def prepare(packageDir: Path, manifest: ModelPackageManifest):
             # (the cache has checked manifest == ref.manifest)
             self._launcherFor(PackageRef(manifest=manifest, digest=ref.digest, location=ref.location), packageDir).prepare()
+        use = None
         try:
-            packageDir = self.cache.get(ref, self.registry.download, prepare)
-            verified = self.cache.verifiedManifest(ref)
-        except (PackageBuildError, ModelPackageError) as e:
-            raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: {e}') from e
-        if verified != ref.manifest:
-            raise modelserverbase.ModelServerCannotRunException(
-                f'{self.getNSName()}: the registry record of {ref.manifest.key()} ({ref.digest}) differs from the manifest of its '
-                f'archive ({manifestDifference(ref.manifest, verified)}); refusing it')
+            try:
+                if hold:
+                    packageDir, use = self.cache.acquire(ref, self.registry.download, prepare)
+                else:
+                    packageDir = self.cache.get(ref, self.registry.download, prepare)
+                verified = self.cache.verifiedManifest(ref)
+            except (PackageBuildError, ModelPackageError) as e:
+                raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: {e}') from e
+            if verified != ref.manifest:
+                raise modelserverbase.ModelServerCannotRunException(
+                    f'{self.getNSName()}: the registry record of {ref.manifest.key()} ({ref.digest}) differs from the manifest of its '
+                    f'archive ({manifestDifference(ref.manifest, verified)}); refusing it')
+        except BaseException:
+            if use is not None:
+                use.close()
+            raise
         verifiedRef = PackageRef(manifest=verified, digest=ref.digest, location=ref.location)
         self._markReady(verifiedRef)
-        return packageDir, verifiedRef
+        return packageDir, verifiedRef, use
 
     @Pyro5.api.expose
     def allocateJob(self, user, *, remoteLogUri=None, ticket=None, modelID: Optional[str] = None, modelVersion: Optional[str] = None):
@@ -388,12 +402,22 @@ class ExecutionServer(ModelServer):
         except ModelPackageNotFound as e:
             raise modelserverbase.ModelServerCannotRunException(f'{self.getNSName()}: {e}') from e
         self._checkRunnable(ref.manifest)
-        packageDir, ref = self._getPackage(ref)
-        # launched by the verified manifest (equal to the record, checked by _getPackage)
-        self._checkRunnable(ref.manifest)
-        spec = ModelServer.JobSpec(entrypoint=ref.manifest.Entrypoint, launcher=self._launcherFor(ref, packageDir))
-        ret = self._allocateJob(user, remoteLogUri=remoteLogUri, ticket=ticket, spec=spec)
+        # held in use from now on, so that no prune removes it before or while the job runs (prune used to know only
+        # the jobs already registered, and nothing of other server processes sharing the cache)
+        packageDir, ref, use = self._getPackage(ref, hold=True)
+        try:
+            # launched by the verified manifest (equal to the record, checked by _getPackage)
+            self._checkRunnable(ref.manifest)
+            # the job process inherits the lock: the package stays held while it runs, also if this server ends first
+            spec = ModelServer.JobSpec(entrypoint=ref.manifest.Entrypoint, launcher=self._launcherFor(ref, packageDir),
+                                       passFds=(use.fileno(),) if use.fileno() >= 0 else ())
+            ret = self._allocateJob(user, remoteLogUri=remoteLogUri, ticket=ticket, spec=spec)
+        except BaseException:
+            use.close()
+            raise
         jobID = ret[1]
+        with self.lock:
+            self._jobUses[jobID] = use
         self._rememberJobPackage(jobID, ref)
         log.info(f'Job {jobID} runs model package {ref.manifest.key()} ({ref.digest})')
         self._prune()
@@ -422,10 +446,26 @@ class ExecutionServer(ModelServer):
             for old in [j for j in self._jobPackages if j not in self.activeJobs][:max(excess, 0)]:
                 del self._jobPackages[old]
 
+    def _releaseFinishedJobs(self) -> None:
+        """Release the packages held by jobs which are no longer active (see :meth:`allocateJob`)."""
+        with self.lock:
+            done = [j for j in self._jobUses if j not in self.activeJobs and j not in self._startingJobs]
+            uses = [self._jobUses.pop(j) for j in done]
+        for use in uses:
+            use.close()
+
+    def terminate(self, force=False):
+        """Terminate the server (see :meth:`mupif.ModelServer.terminate`) and release the packages its jobs held."""
+        try:
+            super().terminate(force=force)
+        finally:
+            self._releaseFinishedJobs()
+
     def _prune(self) -> None:
         """Shrink the cache, keeping the packages of running jobs; never raises."""
         try:
             self._updateActiveJobs()
+            self._releaseFinishedJobs()
             with self.lock:
                 active = {self._jobPackages[j].digest for j in self.activeJobs if j in self._jobPackages}
             removed = self.cache.prune(keep=active)

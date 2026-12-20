@@ -35,6 +35,7 @@ Layout of the cache directory::
                                     once prepared (environments contain absolute paths)
     <cache>/<sha256 hex>/ready      written when the package is prepared; its mtime is the last use
     <cache>/<sha256 hex>.lock       lock file (several server processes may share the cache)
+    <cache>/<sha256 hex>.use        held (shared flock) while jobs run the package: not pruned
     <cache>/.tmp-*                  an entry being extracted
     <cache>/.trash-*                an entry being removed (renamed first: never half deleted and ready)
 
@@ -106,6 +107,38 @@ def _dirSize(path: Path) -> int:
     return total
 
 
+class PackageUse:
+    """
+    A package held in use (see :meth:`PackageCache.acquire`): no prune removes it until it is released.
+
+    In use means a shared ``flock`` on ``<cache>/<hex>.use`` (other processes sharing the cache see it) and a count in
+    the cache object (platforms without ``flock``). The descriptor (:meth:`fileno`) may be passed to the job process:
+    the lock then lasts as long as the job, also if the server process ends first. :meth:`close` releases this
+    holder's part; idempotent. Usable as a context manager.
+    """
+
+    def __init__(self, cache: 'PackageCache', hexd: str, fd: Optional[int]):
+        self._cache, self._hex, self._fd = cache, hexd, fd
+        self._closed = False
+
+    def fileno(self) -> int:
+        """The descriptor holding the lock (-1 without ``flock``)."""
+        return -1 if self._fd is None else self._fd
+
+    def close(self) -> None:
+        """Release this holder's part of the lock."""
+        if self._closed:
+            return
+        self._closed = True
+        self._cache._release(self._hex)
+        if self._fd is not None:
+            os.close(self._fd)
+
+    def __enter__(self): return self
+
+    def __exit__(self, *exc): self.close()
+
+
 class PackageCache:
     """
     Packages downloaded, verified, extracted and prepared once (see the module documentation).
@@ -124,6 +157,8 @@ class PackageCache:
         self._locks: dict[str, threading.Lock] = {}
         #: digest -> (time.monotonic() of the failure, message)
         self._failures: dict[str, tuple[float, str]] = {}
+        #: hex digest -> number of PackageUse of this object not released yet
+        self._inUse: dict[str, int] = {}
         # entries a prune renamed away and did not finish deleting (a crash): nobody uses them
         for trash in self.directory.glob('.trash-*'):
             shutil.rmtree(trash, ignore_errors=True)
@@ -198,7 +233,54 @@ class PackageCache:
                         fcntl.flock(lf, fcntl.LOCK_UN)
                     return
 
-    def get(self, ref: PackageRef, download: Callable[[PackageRef], bytes], prepare: Callable[[Path, ModelPackageManifest], None]) -> Path:
+    def acquire(self, ref: PackageRef, download: Callable[[PackageRef], bytes], prepare: Callable[[Path, ModelPackageManifest], None]) -> tuple[Path, PackageUse]:
+        """
+        As :meth:`get`, and hold the package in use (:class:`PackageUse`) from that moment on: taken under the
+        package's lock, so that no prune can remove the package between being got and the job being started (prune
+        used to know only the packages of jobs already registered, and nothing of other processes sharing the cache).
+
+        :return: the package directory, and the use, to be released (:meth:`PackageUse.close`) when the job ends
+        """
+        return self.get(ref, download, prepare, _hold=True)  # type: ignore[return-value]
+
+    def _hold(self, hexd: str) -> PackageUse:
+        """Hold the package *hexd* in use (its lock held by the caller)."""
+        fd = None
+        if fcntl is not None:
+            fd = os.open(self.directory / f'{hexd}.use', os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        with self._lock:
+            self._inUse[hexd] = self._inUse.get(hexd, 0) + 1
+        return PackageUse(self, hexd, fd)
+
+    def _release(self, hexd: str) -> None:
+        with self._lock:
+            n = self._inUse.get(hexd, 0) - 1
+            if n > 0:
+                self._inUse[hexd] = n
+            else:
+                self._inUse.pop(hexd, None)
+
+    def _busy(self, hexd: str) -> bool:
+        """Whether the package *hexd* is held in use, here or by another process (its lock held by the caller)."""
+        with self._lock:
+            if self._inUse.get(hexd):
+                return True
+        if fcntl is None:
+            return False
+        try:
+            fd = os.open(self.directory / f'{hexd}.use', os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+
+    def get(self, ref: PackageRef, download: Callable[[PackageRef], bytes], prepare: Callable[[Path, ModelPackageManifest], None], *, _hold: bool = False) -> Path:
         """
         Return the directory of the ready package of *ref*, getting and preparing it first if needed.
 
@@ -221,9 +303,10 @@ class PackageCache:
             ready = entry / 'ready'
             if ready.exists():
                 os.utime(ready)  # last use, for pruning
-                return entry / 'package'
+                return (entry / 'package', self._hold(hexd)) if _hold else entry / 'package'
             try:
-                return self._build(ref, entry, download, prepare)
+                path = self._build(ref, entry, download, prepare)
+                return (path, self._hold(hexd)) if _hold else path
             except Exception as e:
                 msg = f'{type(e).__name__}: {e}'
                 self._failures[ref.digest] = (time.monotonic(), msg)
@@ -275,7 +358,9 @@ class PackageCache:
         """
         Remove least recently used ready packages while the cache is larger than :attr:`maxBytes`.
 
-        :param keep: digests never removed (packages of running jobs)
+        Packages held in use (:meth:`acquire`), by this process or another one sharing the cache, are not removed.
+
+        :param keep: digests never removed (besides those held in use)
         :return: digests of the removed packages
         """
         if self.maxBytes is None:
@@ -296,6 +381,8 @@ class PackageCache:
             with self._locked(entry.name):
                 if not (entry / 'ready').exists():
                     continue  # removed or being rebuilt meanwhile
+                if self._busy(entry.name):
+                    continue  # held by a job, of this process or another one
                 self._remove(entry)
             total -= size
             removed.append('sha256:' + entry.name)
@@ -310,8 +397,9 @@ class PackageCache:
         """
         trash = self.directory / f'.trash-{uuid.uuid4().hex}'
         os.rename(entry, trash)
-        try:
-            (self.directory / f'{entry.name}.lock').unlink()
-        except FileNotFoundError:
-            pass
+        for suffix in ('.lock', '.use'):
+            try:
+                (self.directory / f'{entry.name}{suffix}').unlink()
+            except FileNotFoundError:
+                pass
         shutil.rmtree(trash)
