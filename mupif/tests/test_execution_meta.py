@@ -28,7 +28,7 @@ def test_workflowStateUnderExecution():
     written at the top level, so Execution.Status stayed "Initialized" for ever, and Progress was in percent.
     '''
     w = TwoSteps()
-    w.initialize(targetTime=1.*U.s)
+    w.initialize()  # the default target time: 1 s
     ex = w.getAllMetadata()['Execution']
     assert ex['Status'] == 'Initialized' and ex['Username'] and ex['Hostname'] and ex['Date_time_start']
     w.solve()

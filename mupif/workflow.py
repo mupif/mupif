@@ -29,7 +29,7 @@ import dataclasses
 import logging
 import importlib
 import pydantic
-from typing import Optional,Any
+from typing import Optional,Any,ClassVar
 import time as timeTime
 
 from . import model
@@ -278,39 +278,49 @@ class Workflow(model.Model):
         if validateMetaData:
             self.validateMetadata(WorkflowMeta)
 
+    #: relative tolerance of the time loop of :meth:`solve`: the target time counts as reached within
+    #: ``TIME_RTOL*targetTime`` (rounding of the sum of the steps), and no step shorter than that is made
+    TIME_RTOL: ClassVar[float] = 1e-9
+
     def solve(self, runInBackground=False):
         """
         Solves the workflow.
 
-        The default implementation solves the problem
-        in series of time steps using solveStep method (inheritted) until the final time is reached.
+        The default implementation solves the problem in a series of time steps (:meth:`solveStep`, then
+        :meth:`finishStep`) from 0 to the target time (input ``targetTime``, 1 s by default). Each step is the
+        critical time step (:meth:`getCriticalTimeStep`), limited by the input ``dt`` if set; the last step ends
+        exactly at the target time. The target counts as reached within the relative tolerance :attr:`TIME_RTOL`.
+        (The tolerance used to be absolute, 1e-6 s: a target of 1e-6 s or less ran no step.)
 
         :param bool runInBackground: optional argument, default False. If True, the solution will run in background (in separate thread or remotely).
-
+        :raises ValueError: a time step is not positive (the loop used to run for ever)
         """
         self._setExecutionState(Status='Running', Progress=0.)
 
+        target = self._exec_targetTime.inUnitsOf(U.s).getValue()
         time = 0.*U.s
         timeStepNumber = 0
-        while abs(time.inUnitsOf(U.s).getValue()-self._exec_targetTime.inUnitsOf(U.s).getValue()) > 1.e-6:
+        while time.inUnitsOf(U.s).getValue() < target*(1-self.TIME_RTOL):
             time_prev = time
             if self._exec_dt is not None:
                 dt = min(self.getCriticalTimeStep(), self._exec_dt)
             else:
                 dt = self.getCriticalTimeStep()
+            if not dt.inUnitsOf(U.s).getValue() > 0:
+                raise ValueError(f'Workflow {self.getMetadata("ID", "")}: the time step must be positive (it is {dt}, at time {time}).')
             time = time+dt
-            if time > self._exec_targetTime:
+            # the last step ends exactly at the target (also if rounding left it a little short)
+            if time.inUnitsOf(U.s).getValue() >= target*(1-self.TIME_RTOL):
                 time = self._exec_targetTime
                 dt = time - time_prev
             timeStepNumber = timeStepNumber+1
             istep = timestep.TimeStep(time=time, dt=dt, targetTime=self._exec_targetTime, number=timeStepNumber)
-        
+
             log.debug("Step %g: t=%g dt=%g" % (timeStepNumber, time.inUnitsOf(U.s).getValue(), dt.inUnitsOf(U.s).getValue()))
-            # print("Step %g: t=%g dt=%g" % (timeStepNumber, time.inUnitsOf(U.s).getValue(), dt.inUnitsOf(U.s).getValue()))
 
             # progress: a fraction 0...1, as ExecutionMeta.Progress (it used to be written in percent)
-            self._setExecutionState(Progress=time.inUnitsOf(U.s).getValue()/self._exec_targetTime.inUnitsOf(U.s).getValue())
-            
+            self._setExecutionState(Progress=time.inUnitsOf(U.s).getValue()/target)
+
             self.solveStep(istep)
             self.finishStep(istep)
 
@@ -472,22 +482,39 @@ class Workflow(model.Model):
         return 1.e10*U.s
 
     def finishStep(self, tstep):
-        for _model in self._models.values():
+        """
+        Call :meth:`finishStep` of every model of the workflow.
+
+        :param tstep: the time step
+        :raises: the error of a model (logged with the model's name); it used to be swallowed
+        """
+        for name, _model in self._models.items():
             try:
                 _model.finishStep(tstep)
-            except:
-                pass
+            except Exception:
+                log.exception(f'Model {name}: finishStep failed')
+                raise
 
     def terminate(self):
-        for _model in self._models.values():
+        """
+        Terminate every model of the workflow (all of them, also when one fails; each failure is logged, it used to be
+        swallowed silently), then the workflow itself.
+        """
+        for name, _model in self._models.items():
             try:
                 _model.terminate()
-            except:
-                pass
+            except Exception:
+                log.exception(f'Model {name}: terminate failed')
         super().terminate()
 
     def updateAndPassMetadata(self, dictionary: dict):
-        self.updateMetadata(dictionary=dictionary)
+        """
+        Update the metadata of the workflow and of all its models with *dictionary* (merged recursively, see
+        :meth:`updateMetadata`). (It always failed: it passed ``dictionary=`` to :meth:`updateMetadata`.)
+
+        :param dict dictionary: the metadata to merge
+        """
+        self.updateMetadata(md=dictionary)
         for _model in self._models.values():
             _model.updateAndPassMetadata(dictionary=dictionary)
 
