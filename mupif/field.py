@@ -967,6 +967,19 @@ class Field(FieldBase,HeavyConvertible):
         fieldIDs: dict[str,DataID]={}, # map field name to DataID
         time: Quantity=Quantity(value=0,unit='s'),
     ):
+        """
+        Read the fields of a VTK file: legacy (``.vtk``) or XML (``.vti``, ``.vtr``, ``.vts``, ``.vtp``, ``.vtu``).
+        Only image data (structured points, ``.vti``) are converted, to fields on a
+        :class:`~mupif.uniformmesh.UniformRectilinearMesh`; other data raise ValueError (for unstructured grids, use
+        meshio and :meth:`makeFromMeshioMesh`).
+
+        :param str filename: the file
+        :param dict units: unit of each array, by name (dimensionless if not given)
+        :param dict fieldIDs: :class:`DataID` of each array, by name; ``DataID['FID_'+name]`` if not given
+        :param time: time of the fields
+        :return: one field per point or cell array
+        :rtype: list of Field
+        """
         if not os.path.exists(filename): raise RuntimeError(f'File "{filename}" does not exist.')
         import vtk
         ext=os.path.splitext(filename)[1]
@@ -983,11 +996,12 @@ class Field(FieldBase,HeavyConvertible):
             reader.ReadAllVectorsOn()
             reader.ReadAllTensorsOn()
             reader.ReadAllFieldsOn()
-        elif ext=='.vti': reader=vtk.vtkImageReader()
-        elif ext=='.vtp': reader=vtk.vtkPolyDataReader()
-        elif ext=='.vtr': reader=vtk.vtkRecrtilinearGridReader()
-        elif ext=='.vts': reader=vtk.vtkStructuredGridReader()
-        elif ext=='.vtu': reader=vtk.vtkUnstructuredGridReader()
+        # XML formats (the legacy readers do not read them)
+        elif ext=='.vti': reader=vtk.vtkXMLImageDataReader()
+        elif ext=='.vtp': reader=vtk.vtkXMLPolyDataReader()
+        elif ext=='.vtr': reader=vtk.vtkXMLRectilinearGridReader()
+        elif ext=='.vts': reader=vtk.vtkXMLStructuredGridReader()
+        elif ext=='.vtu': reader=vtk.vtkXMLUnstructuredGridReader()
         else: raise ValueError(f'Unhandled VTK extension "{ext}".')
         reader.SetFileName(filename)
         reader.Update()
@@ -997,7 +1011,8 @@ class Field(FieldBase,HeavyConvertible):
             try: return DataID['FID_'+name]
             except KeyError: pass
             raise RuntimeError(f'Unknown FieldID for field name "{name}" (must be passed through *fieldIDs* or found as DataID["FID_{name}"].)')
-        if isinstance(dta,vtk.vtkStructuredPoints):
+        # structured points (legacy) are image data, which the XML reader gives
+        if isinstance(dta,vtk.vtkImageData):
             lastIx=(2 if dta.GetDimensions()[2]==1 else 3)
             msh=uniformmesh.UniformRectilinearMesh(dims=dta.GetDimensions()[:lastIx],origin=dta.GetOrigin()[:lastIx],spacing=dta.GetSpacing()[:lastIx])
             ret=[]
