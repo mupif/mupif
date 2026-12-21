@@ -511,8 +511,10 @@ it names, for nodes whose address is not known when the certificate is issued (c
 cluster); any certificate of the CA can then serve any address.
 
 What TLS does not do: a holder of a certificate of the platform is trusted as before, and may still
-register any name in the nameserver. Give certificates only to partners who run services of the
-platform, keep the VPN (TLS does not hide which ports are open), and let the nameserver listen on the
-VPN address only. Pyro's own settings (``PYRO_SSL*``, used by ``pyro5-ns``) are not recommended:
+register any name in the nameserver. A process without a certificate cannot call anything, but it can
+still open connections: one which connects to a model (a job, served by a single loop) and sends
+nothing holds the model up until it closes or 60 s pass (``COMMTIMEOUT``), with or without TLS. Give
+certificates only to partners who run services of the platform, keep the VPN (TLS does not hide which
+ports are open), and let the nameserver listen on the VPN address only. Pyro's own settings (``PYRO_SSL*``, used by ``pyro5-ns``) are not recommended:
 they also trust the public CAs of the system, so a peer with any publicly issued certificate is
 accepted.

@@ -149,9 +149,12 @@ class _DeferredHandshakeContext(ssl.SSLContext):
     Pyro wraps its listening socket, and the sockets it accepts inherit ``do_handshake_on_connect``: with the
     default (True), ``accept()`` waits for the client's handshake. Pyro accepts in one thread (or in the
     single loop of a multiplex server), so a client which connects and sends nothing -- no certificate is
-    needed for that -- stopped every other connection until it went away. Deferred, the handshake runs in the
-    thread serving the connection (thread server), or once data arrive (multiplex): as before TLS, where a
-    silent connection held a worker thread at most.
+    needed for that -- stopped every other connection until it went away. Deferred, the handshake of a thread
+    server runs in the thread serving the connection: as without TLS, a silent connection holds that thread only.
+
+    A multiplex server (jobs, :func:`runNameserverBg`) reads Pyro's handshake message right after accepting, in
+    its single loop: a silent connection holds it up until it closes or ``COMMTIMEOUT`` passes, with or without
+    TLS. This is not changed here.
     """
     def wrap_socket(self, sock, server_side=False, do_handshake_on_connect=True, *args, **kw):
         return super().wrap_socket(sock, server_side, False if server_side else do_handshake_on_connect, *args, **kw)
