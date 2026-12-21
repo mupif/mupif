@@ -45,7 +45,7 @@ class TestFieldHdf5(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass
+        except Exception: pass
 
     @unittest.skipIf(vtk is None,'vtk not importable')
     def test_load_save_load(self):

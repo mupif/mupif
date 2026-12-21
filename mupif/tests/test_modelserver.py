@@ -122,7 +122,7 @@ def availablePort(p0,p1,host='127.0.0.1'):
             s.bind((host,p))
             s.close()
             return p
-        except: pass
+        except OSError: pass
     raise RuntimeError(f'No free port at {host}:{p0}…{p1}')
 
 def waitPort(hostPort,timeout=10,dt=.1):
@@ -290,7 +290,7 @@ class ModelServer_TestCase(unittest.TestCase):
         ticket = self.jobMan.preAllocate(requirements=None)
         (retCode, jobId, port) = self.jobMan.allocateJob(user="user", ticket=None)
         print ("Retcode "+str(retCode))
-        with self.assertRaises(mupif.modelserverbase.ModelServerNoResourcesException) as cm:
+        with self.assertRaises(mupif.modelserverbase.ModelServerNoResourcesException):
             self.jobMan.allocateJob(user="user", ticket=None)
         (retCode2, jobId2, port2) = self.jobMan.allocateJob(user="user",ticket=ticket)
         print("Retcode2 "+str(retCode2))

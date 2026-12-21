@@ -71,7 +71,7 @@ class TemporalField_TestCase(unittest.TestCase):
             self.assertEqual(tf.timeMetadata(1*au.s)['user'], {'foo': 'bar', 'ordinal': 1})
             # correct instances
             f = tf.getField(time=1*au.s)
-            m = f.getMesh()
+            f.getMesh()
             # print(f'MESH {m.__class__.__module__}.{m.__class__.__name__}')
             # print('IS',m,isinstance(m,mp.HeavyUnstructuredMesh))
             self.assertTrue(isinstance(f.getMesh(), mp.HeavyUnstructuredMesh))

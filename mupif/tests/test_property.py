@@ -131,6 +131,7 @@ class DbRec_TestCase(unittest.TestCase):
             p1=mp.DbDictable.from_db_dict(p.to_db_dict())
             self.assertEqual(str(p),str(p1))
             p2=mp.DbDictable.from_db_dict(p.to_db_dict(dialect='edm'),dialect='edm')
+            self.assertEqual(str(p),str(p2))
             # mixing dialects fails
             self.assertRaises(KeyError,lambda: mp.DbDictable.from_db_dict(p.to_db_dict(dialect='edm')))
 

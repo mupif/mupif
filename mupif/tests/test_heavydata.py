@@ -294,7 +294,6 @@ class Hdf5Quantity_TestCase(unittest.TestCase):
         p2.quantity.closeData()
         q2=mp.Hdf5OwningRefQuantity(h5path=p2.quantity.h5path,h5loc=p2.quantity.h5loc,mode='readonly')
         q2.openData() # open so that we can assign to quantity
-        q2a=q2.toQuantity() # onvert to in-memory quantity
         p3=mp.Property(propID=p2.propID,valueType=p2.valueType,quantity=q2.toQuantity())
 
         self.assertEqual(p1.value.shape,p3.value.shape)
@@ -312,7 +311,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass
+        except Exception: pass
         # this would fail under Windows:
         #  NotADirectoryError: [WinError 267] The directory name is invalid: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmptwrsfaka\\grain.h5'
 
@@ -460,7 +459,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
         self.assertRaises(ValueError,lambda:mols3.inject(mols[0].getAtoms()))
     def test_09_schema_storage(self):
         C=self.__class__
-        with (hs:=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')) as grains:
+        with (hs:=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')):
             self.assertEqual(hs.getSchemaName(),'org.mupif.sample.grain')
             self.assertEqual(hs.getSchemasJson(),sampleSchemas_json)
         # data closed, should not work
@@ -531,11 +530,11 @@ class HeavyStruct_TestCase(unittest.TestCase):
             sys.stderr.write(f"There is {len(grains)} grains.\n")
             for ig,g in enumerate(grains):
                 if ig==0: C.grain_class=g.__class__
-                (molecules:=g.getMolecules()).resize(size=random.randint(5,10))
+                g.getMolecules().resize(size=random.randint(5,10))
                 sys.stderr.write(f"Grain #{ig} has {len(g.getMolecules())} molecules\n")
                 for m in g.getMolecules():
                     m.getIdentity().setMolecularWeight(random.randint(1,10)*u.yg)
-                    (atoms:=m.getAtoms()).resize(size=random.randint(5,10))
+                    m.getAtoms().resize(size=random.randint(5,10))
                     for a in m.getAtoms():
                         a.getIdentity().setElement(random.choice(['H','N','Cl','Na','Fe']))
                         a.getProperties().getTopology().setPosition((1,2,3)*u.nm)
@@ -557,7 +556,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
         handle=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')
         # register the handle with daemon
         # if the parent object is registered, all nested objects should register automatically with the same daemon
-        uri0=C.daemon.register(handle)
+        C.daemon.register(handle)
         grains=handle.openData(mode='readonly')
         mol0=grains.getMolecules(0)
         atom0=mol0.getAtoms(0)
@@ -778,17 +777,16 @@ class HeavyMesh_TestCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass # this would fail under Windows
+        except Exception: pass # this would fail under Windows
     @pytest.mark.timeout(60)
     def test_saveload(self):
         cls=self.__class__
         h5path=f'{cls.tmp}/01-mesh.h5'
-        xdmfPath=f'{cls.tmp}/01-mesh.xdmf'
         evalAt=(.1,.1,.1)
         with mp.HeavyUnstructuredMesh(h5path=h5path,mode='overwrite') as mesh:
             mesh.fromMeshioMesh(cls.box)
             fieldP=mesh.makeHeavyField(unit='Pa',fieldID=mp.DataID.FID_Pressure,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Scalar)
-            fieldUVW=mesh.makeHeavyField(unit='m/s',fieldID=mp.DataID.FID_Velocity,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Vector)
+            mesh.makeHeavyField(unit='m/s',fieldID=mp.DataID.FID_Velocity,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Vector)
             fieldP.value[:]=np.linspace(0,1,mesh.getNumberOfCells())
             # mesh.writeXDMF(xdmfPath,fields=[fieldP,fieldUVW]) # this is actually not necessary
             val0=fieldP.evaluate(evalAt)

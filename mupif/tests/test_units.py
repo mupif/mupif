@@ -42,7 +42,7 @@ class TestUnits(unittest.TestCase):
             # Create a PhysicalQuantity object
             V = mupif.units.makeQuantity(v.getValue(istep.getTime()), v.getUnit())
 
-            velocity = V.inBaseUnits()
+            self.assertEqual(str(V.inBaseUnits().unit), 'm / s')
             print(istep.getTime())
             print(time)
             self.assertTrue(v.getValue(istep.getTime()) == time)
