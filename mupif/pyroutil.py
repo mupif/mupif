@@ -25,7 +25,12 @@ import Pyro5.api
 import Pyro5.errors
 import Pyro5.nameserver
 import Pyro5.protocol
+import Pyro5.socketutil
 import zlib
+import ssl
+import typing
+from dataclasses import dataclass
+from typing import Optional
 import socket
 import getpass
 import subprocess
@@ -100,6 +105,175 @@ def setMessageLimit(limit=None):
 
 
 setMessageLimit()
+
+
+#: environment variables configuring Pyro TLS (see :func:`configureTLS`)
+TLS_ENV = ('MUPIF_SSL_CERT', 'MUPIF_SSL_KEY', 'MUPIF_SSL_CA', 'MUPIF_SSL_CHECK_HOSTNAME')
+
+
+@dataclass(frozen=True)
+class TLSConfig:
+    """The TLS configuration of this process (see :func:`configureTLS`)."""
+    #: certificate of the process (PEM; may contain the key too)
+    cert: str
+    #: its private key (PEM), or None if in *cert*
+    key: Optional[str]
+    #: certificate of the deployment's CA (PEM): the only one trusted
+    ca: str
+    #: clients check that the server's certificate names the address they connect to
+    checkHostname: bool = True
+
+    def environment(self) -> dict[str, str]:
+        """The ``MUPIF_SSL_*`` variables giving this configuration (for processes started by this one)."""
+        env = {'MUPIF_SSL_CERT': self.cert, 'MUPIF_SSL_CA': self.ca, 'MUPIF_SSL_CHECK_HOSTNAME': '1' if self.checkHostname else '0'}
+        if self.key:
+            env['MUPIF_SSL_KEY'] = self.key
+        return env
+
+    def files(self) -> list[str]:
+        """The files of this configuration."""
+        return [f for f in (self.cert, self.key, self.ca) if f]
+
+
+#: what :func:`configureTLS` set up: (config, server context, client context), or None
+_tls: Optional[tuple] = None
+#: Pyro's own :func:`Pyro5.socketutil.get_ssl_context`, used while MuPIF does not configure TLS
+_pyroGetSslContext = Pyro5.socketutil.get_ssl_context
+
+
+def tlsContexts(cfg: TLSConfig) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """
+    Return the server and client TLS contexts of *cfg*.
+
+    Both trust the deployment's CA only (Pyro's own contexts also trust the system's public CAs, so a
+    peer with any publicly issued certificate would be accepted), require TLS 1.2 at least, and require
+    the peer's certificate: the server requires a client certificate, and the client checks the server's
+    certificate, and its host name or address unless :attr:`TLSConfig.checkHostname` is False.
+
+    :raises FileNotFoundError: a file does not exist
+    :raises ValueError: a file is not a certificate or key, or the key does not match the certificate (OpenSSL's
+                        own message does not say which file)
+    """
+    for f, what in ((cfg.cert, 'certificate'), (cfg.key, 'key'), (cfg.ca, 'CA certificate')):
+        if f and not os.path.isfile(f):
+            raise FileNotFoundError(f'{what} {f} not found')
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for ctx in server, client:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            ctx.load_cert_chain(cfg.cert, cfg.key or None)
+        except ssl.SSLError as e:
+            raise ValueError(f'certificate {cfg.cert} with key {cfg.key or "(in the certificate file)"} not usable ({e}): '
+                             'not PEM, or the key does not belong to the certificate') from e
+        try:
+            ctx.load_verify_locations(cafile=cfg.ca)
+        except ssl.SSLError as e:
+            raise ValueError(f'CA certificate {cfg.ca} not usable ({e})') from e
+    server.verify_mode = ssl.CERT_REQUIRED
+    client.check_hostname = cfg.checkHostname
+    client.verify_mode = ssl.CERT_REQUIRED
+    return server, client
+
+
+def _getSslContext(servercert: str = "", serverkey: str = "", clientcert: str = "", clientkey: str = "",
+                   cacerts: str = "", keypassword: str = "") -> ssl.SSLContext:
+    """Stands for :func:`Pyro5.socketutil.get_ssl_context`: the contexts of :func:`configureTLS` if it is in effect."""
+    if _tls is None:
+        return _pyroGetSslContext(servercert=servercert, serverkey=serverkey, clientcert=clientcert,
+                                  clientkey=clientkey, cacerts=cacerts, keypassword=keypassword)
+    return _tls[1] if servercert else _tls[2]
+
+
+def _flag(value: str, name: str) -> bool:
+    v = value.strip().lower()
+    if v in ('1', 'true', 'yes', 'on'):
+        return True
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    raise ValueError(f'{name} must be 0 or 1 (not {value!r})')
+
+
+def configureTLS(cert: Optional[str] = None, key: Optional[str] = None, ca: Optional[str] = None,
+                 checkHostname: bool = True) -> Optional[TLSConfig]:
+    """
+    Make all Pyro connections of this process use TLS with certificates on both sides, or stop doing so.
+
+    With TLS, the nameserver, the daemons (servers, models, files) and the proxies of this process accept
+    only peers holding a certificate issued by the CA *ca*, and present *cert* to them; data are
+    encrypted. All processes of a deployment must use TLS or none: a process without it cannot talk to
+    one with it. Certificates are made by :mod:`mupif.tlscerts` (``mupif-cli tls``).
+
+    Called when mupif is imported, from the environment (:data:`TLS_ENV`): ``MUPIF_SSL_CERT``,
+    ``MUPIF_SSL_KEY`` (unless the key is in the certificate file), ``MUPIF_SSL_CA``, and
+    ``MUPIF_SSL_CHECK_HOSTNAME=0`` to accept a server certificate of the CA whatever address it names
+    (for nodes whose address is not known when the certificate is issued). Nothing set: TLS is off (the
+    default; e.g. a deployment inside a VPN), and Pyro's own ``PYRO_SSL*`` settings, if any, apply.
+
+    Jobs started by a model or execution server get the configuration of the server
+    (:func:`tlsEnvironment`). Call this before the first Pyro connection or daemon of the process: Pyro
+    caches nothing then, but daemons started before keep listening without TLS.
+
+    :param cert: certificate of this process (PEM); None (and *ca* None): TLS off
+    :param key: its private key (PEM), None if it is in *cert*
+    :param ca: certificate of the deployment's CA (PEM)
+    :param checkHostname: clients check the server's address against its certificate
+    :return: the configuration in effect, or None (off)
+    :raises ValueError: only one of *cert* and *ca* given, or a file not usable (see :func:`tlsContexts`)
+    :raises FileNotFoundError: a file is missing
+    """
+    global _tls
+    if cert is None and ca is None:
+        if _tls is not None:
+            log.info('Pyro TLS off')
+        _tls = None
+        Pyro5.socketutil.get_ssl_context = _pyroGetSslContext
+        Pyro5.config.SSL = False
+        return None
+    if not cert or not ca:
+        raise ValueError('Pyro TLS needs both a certificate (MUPIF_SSL_CERT) and the CA certificate (MUPIF_SSL_CA)')
+    cfg = TLSConfig(cert=os.path.abspath(cert), key=os.path.abspath(key) if key else None, ca=os.path.abspath(ca), checkHostname=checkHostname)
+    server, client = tlsContexts(cfg)
+    _tls = (cfg, server, client)
+    Pyro5.socketutil.get_ssl_context = _getSslContext
+    # Pyro uses TLS when SSL is set, and passes SSL_SERVERCERT to tell a server context from a client one
+    Pyro5.config.SSL = True
+    Pyro5.config.SSL_REQUIRECLIENTCERT = True
+    Pyro5.config.SSL_SERVERCERT = Pyro5.config.SSL_CLIENTCERT = cfg.cert
+    Pyro5.config.SSL_SERVERKEY = Pyro5.config.SSL_CLIENTKEY = cfg.key or ''
+    Pyro5.config.SSL_CACERTS = cfg.ca
+    log.info(f'Pyro TLS on: certificate {cfg.cert}, CA {cfg.ca}, host names {"checked" if checkHostname else "not checked"}')
+    return cfg
+
+
+def configureTLSFromEnvironment(env: Optional[typing.Mapping[str, str]] = None) -> Optional[TLSConfig]:
+    """
+    Call :func:`configureTLS` with the ``MUPIF_SSL_*`` variables of *env* (default: ``os.environ``).
+
+    :raises RuntimeError: the variables are incomplete or name unusable files (the message names them)
+    """
+    env = os.environ if env is None else env
+    cert, key, ca = (env.get(n) or None for n in TLS_ENV[:3])
+    try:
+        check = _flag(env.get('MUPIF_SSL_CHECK_HOSTNAME', '1'), 'MUPIF_SSL_CHECK_HOSTNAME')
+        if cert is None and ca is None and key is not None:
+            raise ValueError('MUPIF_SSL_KEY is set, but not MUPIF_SSL_CERT and MUPIF_SSL_CA')
+        return configureTLS(cert, key, ca, checkHostname=check)
+    except (ValueError, OSError, ssl.SSLError) as e:
+        raise RuntimeError(f'Pyro TLS (MUPIF_SSL_CERT={cert}, MUPIF_SSL_KEY={key}, MUPIF_SSL_CA={ca}): {e}') from e
+
+
+def tlsConfig() -> Optional[TLSConfig]:
+    """The TLS configuration in effect (:func:`configureTLS`), or None."""
+    return None if _tls is None else _tls[0]
+
+
+def tlsEnvironment() -> dict[str, str]:
+    """The ``MUPIF_SSL_*`` variables of the configuration in effect (empty if TLS is off), for processes started by this one."""
+    return {} if _tls is None else _tls[0].environment()
+
+
+configureTLSFromEnvironment()
 
 import importlib.resources
 
