@@ -401,31 +401,25 @@ class Field(FieldBase,HeavyConvertible):
                 indexed = [(c.number, c) for c in cells]
             cells = [c for ic, c in indexed]
 
+            def contains(icell):
+                # a degenerate cell, whose test divides by zero or solves a singular system, does not contain the
+                # point; the next cell is tried (other errors, such as a point of the wrong dimension, propagate)
+                try:
+                    return icell.containsPoint(position)
+                except (ArithmeticError, np.linalg.LinAlgError) as e:
+                    log.debug(f'Field.evaluate: cell {icell.number} skipped for {position}: {e!r}')
+                    return False
+
             if self.fieldType == FieldType.FT_vertexBased:
                 for icell in cells:
-                    try:
-                        if icell.containsPoint(position):
-                            if debug:
-                                log.debug(icell.getVertices())
-                            try:
-                                answer = icell.interpolate(position, np.vstack([self.value[i.number] for i in icell.getVertices()]))
-                            except IndexError:
-                                raise RuntimeError('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
-                                # raise
-                            return answer
-
-                    except ZeroDivisionError:
-                        log.error('ZeroDivisionError in Field.evaluate?')
-                        log.debug(icell.number)
-                        log.debug(position)
-                        icell.debug = 1
-                        log.debug(icell.containsPoint(position), icell.glob2loc(position))
-
-                # log.error('Field::evaluate - no source cell found for position %s' % str(position))
-                for icell in cells:
-                    log.debug(icell.number)
-                    log.debug(icell.containsPoint(position))
-                    log.debug(icell.glob2loc(position))
+                    if contains(icell):
+                        if debug:
+                            log.debug(icell.getVertices())
+                        try:
+                            answer = icell.interpolate(position, np.vstack([self.value[i.number] for i in icell.getVertices()]))
+                        except IndexError:
+                            raise RuntimeError('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
+                        return answer
                 raise ValueError(f'Field.evaluate: no source cell found for position {position}')
 
             else:
@@ -433,7 +427,7 @@ class Field(FieldBase,HeavyConvertible):
                 # this typically happens when point is on the shared edge or vertex
                 answer = []
                 for ic, icell in indexed:
-                    if icell.containsPoint(position):
+                    if contains(icell):
                         if debug:
                             log.debug(icell.getVertices())
                         try:

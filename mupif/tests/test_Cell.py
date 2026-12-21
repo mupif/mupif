@@ -121,6 +121,45 @@ class Triangle_2d_quad_TestCase(unittest.TestCase):
         self.assertAlmostEqual(N[4], 4. * l2 * l3, delta=1.e-5)
         self.assertAlmostEqual(N[5], 4. * l3 * l1, delta=1.e-5)
         
+class Triangle_2d_quad_curved_TestCase(unittest.TestCase):
+    """A strongly curved quadratic triangle (its hypotenuse's mid-side node at (1.2,1.2)) next to a linear triangle."""
+    def setUp(self):
+        self.mesh = mesh.UnstructuredMesh()
+        coords = [(0.,0.), (1.,0.), (0.,1.), (.5,0.), (1.2,1.2), (0.,.5), (2.,0.), (1.,1.)]
+        self.mesh.setup([mkVertex(i,i,c) for i,c in enumerate(coords)], [
+            cell.Triangle_2d_quad(mesh=self.mesh, number=0, label=0, vertices=(0,1,2,3,4,5)),
+            cell.Triangle_2d_lin(mesh=self.mesh, number=1, label=1, vertices=(1,6,7)),
+        ])
+        self.curved = self.mesh.getCell(0)
+        # Newton iterations of glob2loc do not converge for this point, which is in the linear triangle
+        self.point = (1.2, 0.25)
+
+    def test_glob2loc_not_converging(self):
+        self.assertIsNone(self.curved.glob2loc(self.point))
+        self.assertFalse(self.curved.containsPoint(self.point))
+        with self.assertRaisesRegex(ValueError, 'no local coordinates'):
+            self.curved.interpolate(self.point, [(1.,)]*6)
+        self.assertTrue(self.curved.containsPoint((.3, .3)))
+
+    def test_field_tries_next_cell(self):
+        # the values are the x coordinate, so the linear triangle interpolates x exactly
+        f = field.Field(mesh=self.mesh, fieldID=DataID.FID_Displacement, valueType=ValueType.Scalar, time=0*Q.s,
+                        quantity=[(v.coords[0],) for v in self.mesh.vertices()]*U.m, fieldType=FieldType.FT_vertexBased)
+        np.testing.assert_allclose(f.evaluate(self.point).value, [1.2])
+
+    def test_field_skips_failing_cell(self):
+        # a cell whose test divides by zero is skipped, and the next cell is tried
+        from unittest import mock
+        f = field.Field(mesh=self.mesh, fieldID=DataID.FID_Displacement, valueType=ValueType.Scalar, time=0*Q.s,
+                        quantity=[(v.coords[0],) for v in self.mesh.vertices()]*U.m, fieldType=FieldType.FT_vertexBased)
+        def failing(c, point):
+            raise ZeroDivisionError('degenerate')
+        with mock.patch.object(cell.Triangle_2d_quad, 'containsPoint', failing):
+            np.testing.assert_allclose(f.evaluate(self.point).value, [1.2])
+            with self.assertRaisesRegex(ValueError, 'no source cell'):
+                f.evaluate((.3, .3))
+
+
 class Quad_2d_lin_TestCase(unittest.TestCase):
     def setUp(self):
         self.mesh=mesh.UnstructuredMesh()
