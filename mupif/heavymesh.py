@@ -91,7 +91,45 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         conn=self._h5grp[self.GRP_CELL_CONN][offset+1:offset+1+nVerts]
         return CellType(number=i,label=None,vertices=tuple(conn),mesh=self)
 
+    @staticmethod
+    def _cellBBoxes(verts,conn,offsets,relPad=1e-5):
+        """
+        Bounding boxes of cells, computed from the connectivity arrays (vectorised, by cell type), as
+        :meth:`mupif.cell.Cell.getBBox` computes them one cell at a time: the tight box enlarged by *relPad* times
+        its size along each axis (a zero size counting as the box's largest size).
+
+        :param numpy.ndarray verts: coordinates of all vertices of the mesh, one per row
+        :param numpy.ndarray conn: part of the connectivity array (:attr:`GRP_CELL_CONN`): for each cell its XDMF
+            type followed by its vertices
+        :param numpy.ndarray offsets: start of each cell in *conn*
+        :param float relPad: relative padding
+        :return: lower and upper corners, one row per cell
+        :rtype: (numpy.ndarray, numpy.ndarray)
+        """
+        n=len(offsets)
+        mn,mx=np.empty((n,verts.shape[1])),np.empty((n,verts.shape[1]))
+        types=conn[offsets]
+        for xdmfType in np.unique(types):
+            nv=CGT.cgt2numVerts[CGT.xdmfIndex2cgt[int(xdmfType)]]
+            which=np.nonzero(types==xdmfType)[0]
+            # vertex numbers of these cells, one cell per row; then their coordinates
+            vv=conn[offsets[which,None]+1+np.arange(nv)]
+            coords=verts[vv]
+            mn[which],mx[which]=coords.min(axis=1),coords.max(axis=1)
+        if relPad:
+            sz=mx-mn
+            sz=np.where(sz==0,sz.max(axis=1,keepdims=True),sz)
+            mn-=relPad*sz
+            mx+=relPad*sz
+        return mn,mx
+
     def getCellLocalizer(self):
+        """
+        The cell localizer (an :class:`~mupif.octree.Octree` of cell indices), built on first use. The cells' boxes
+        are computed from the connectivity read in chunks (see :meth:`_cellBBoxes`), not cell by cell from the file.
+
+        :rtype: mupif.octree.Octree
+        """
         if self._cellOctree: return self._cellOctree
         bb=self.getGlobalBBox()
         # move all this to the octree ctor?
@@ -102,15 +140,19 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         verts=np.array(self._h5grp[self.GRP_VERTS])
         chunkSize=10000
         offGrp=self._h5grp[self.GRP_CELL_OFFSETS]
+        connGrp=self._h5grp[self.GRP_CELL_CONN]
+        nCells=offGrp.shape[0]
         import tqdm
-        with tqdm.tqdm(total=offGrp.shape[0],unit=' cells',desc='octree') as pbar:
-            for chunkStart in range(0,offGrp.shape[0],chunkSize):
-                c0=offGrp[chunkStart]
-                c1=(offGrp[chunkStart+chunkSize] if offGrp.shape[0]>chunkStart+chunkSize else None)
-                dta=np.array(self._h5grp[self.GRP_CELL_CONN][c0:c1])
-                self._cellOctree.insertCellArrayChunk(verts,dta,chunkStart,mesh=self)
-                pbar.update(dta.shape[0])
-        assert c1 is None # the last chunk must take the rest of the array
+        with tqdm.tqdm(total=nCells,unit=' cells',desc='octree') as pbar:
+            for chunkStart in range(0,nCells,chunkSize):
+                offsets=np.array(offGrp[chunkStart:chunkStart+chunkSize])
+                c0=offsets[0]
+                # the chunk's connectivity ends where the next chunk starts (or at the end of the array)
+                c1=(offGrp[chunkStart+chunkSize] if nCells>chunkStart+chunkSize else None)
+                mn,mx=self._cellBBoxes(verts,np.array(connGrp[c0:c1]),offsets-c0)
+                for i in range(len(offsets)):
+                    self._cellOctree.insert(chunkStart+i,BBox(tuple(mn[i]),tuple(mx[i])))
+                pbar.update(len(offsets))
         return self._cellOctree
 
     @staticmethod

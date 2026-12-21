@@ -818,6 +818,46 @@ class HeavyMesh_TestCase(unittest.TestCase):
         self.assertEqual((mesh.getNumberOfVertices(),mesh.getNumberOfCells()),(3,1))
         mesh.closeData()
 
+    def test_localizerBoxes(self):
+        # the boxes computed from the connectivity are those of Cell.getBBox, for cells of several types
+        cls=self.__class__
+        CGT=mp.cellgeometrytype.CGT
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/boxes.h5',mode='overwrite',dim=2) as mesh:
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(1.,1.),(0.,1.),(2.,0.),(2.,2.),(3.,0.)]))
+            mesh.appendCells(types=[CGT.QUAD,CGT.TRIANGLE_1,CGT.TRIANGLE_1,CGT.QUAD],conn=[[0,1,2,3],[1,4,2],[4,6,5],[1,4,5,2]])
+            verts=np.array(mesh._h5grp[mesh.GRP_VERTS])
+            conn=np.array(mesh._h5grp[mesh.GRP_CELL_CONN])
+            offsets=np.array(mesh._h5grp[mesh.GRP_CELL_OFFSETS])
+            mn,mx=mesh._cellBBoxes(verts,conn,offsets)
+            for i in range(mesh.getNumberOfCells()):
+                bb=mesh.getCell(i).getBBox()
+                np.testing.assert_array_equal(mn[i],bb.coords_ll)
+                np.testing.assert_array_equal(mx[i],bb.coords_ur)
+            loc=mesh.getCellLocalizer()
+            self.assertEqual(loc.getItemsInBBox(mp.BBox((2.5,.2),(2.5,.2))),{2})
+            self.assertEqual(loc.getItemsInBBox(mp.BBox((1.,.5),(1.,.5))),{0,1,3})
+
+    @pytest.mark.timeout(120)
+    def test_localizerSpeed(self):
+        # the localizer of ~5000 cells is built in less time than reading the boxes of a tenth of them cell by cell,
+        # which is what the build used to do (about 20 min for 1M cells)
+        import time
+        cls=self.__class__
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/speed.h5',mode='overwrite') as mesh:
+            mesh.fromMeshioMesh(mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.058))
+        mesh=mp.HeavyUnstructuredMesh.load(f'{cls.tmp}/speed.h5')[0]
+        n=mesh.getNumberOfCells()
+        self.assertGreater(n,4500)
+        t0=time.perf_counter()
+        for i in range(n//10): mesh.getCell(i).getBBox()
+        perCell=time.perf_counter()-t0
+        t0=time.perf_counter()
+        loc=mesh.getCellLocalizer()
+        build=time.perf_counter()-t0
+        self.assertLess(build,perCell,f'build {build:.3f}s, {n//10} cells read one by one {perCell:.3f}s')
+        self.assertEqual(loc.getItemsInBBox(mp.BBox((.99,.99,.99),(.99,.99,.99))),{n-1})
+        mesh.closeData()
+
     def test_heavyFieldPrecision(self):
         cls=self.__class__
         box=mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.5)
