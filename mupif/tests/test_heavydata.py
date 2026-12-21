@@ -776,6 +776,26 @@ class HeavyMesh_TestCase(unittest.TestCase):
         self.assertEqual(val0,val1)
         mesh.closeData()
 
+    def test_groupAndSeparateField(self):
+        # a mesh in a group other than '/', and a field in a file of its own
+        cls=self.__class__
+        h5path,fieldPath=f'{cls.tmp}/group.h5',f'{cls.tmp}/group-field.h5'
+        with mp.HeavyUnstructuredMesh(h5path=h5path,h5group='/sub',mode='overwrite',dim=2) as mesh:
+            # appendVertices wrote into the file's root instead of the mesh's group
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(0.,1.)]))
+            mesh.appendCells(types=[mp.cellgeometrytype.CGT.TRIANGLE_1],conn=np.array([[0,1,2]]))
+            self.assertEqual((mesh.getNumberOfVertices(),mesh.getNumberOfCells()),(3,1))
+            # a field with h5path always failed (unit given before the dataset existed)
+            f=mesh.makeHeavyField(unit='Pa',fieldID=mp.DataID.FID_Pressure,fieldType=mp.FieldType.FT_vertexBased,valueType=mp.ValueType.Scalar,h5path=fieldPath)
+            f.value[:]=[1e-50,1e40,1/3]
+            self.assertEqual(f.quantity.unit,mp.U.Pa)
+            self.assertEqual(f.quantity.dataset.dtype,np.float64)
+            self.assertEqual([float(v) for v in f.value[:]],[1e-50,1e40,1/3])
+            f.quantity.closeData()
+        mesh=mp.HeavyUnstructuredMesh.load(h5path,h5loc='/sub')[0]
+        self.assertEqual((mesh.getNumberOfVertices(),mesh.getNumberOfCells()),(3,1))
+        mesh.closeData()
+
     def test_heavyFieldPrecision(self):
         cls=self.__class__
         box=mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.5)

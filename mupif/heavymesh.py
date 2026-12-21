@@ -136,8 +136,13 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
 
 
     def appendVertices(self, coords: np.ndarray):
+        """
+        Append vertices to the mesh (in its group :attr:`h5group` of the file).
+
+        :param numpy.ndarray coords: coordinates, one vertex per row of :attr:`dim` numbers
+        """
         self._ensureData()
-        return self.appendVertices_static(self._h5obj,self.dim,coords)
+        return self.appendVertices_static(self._h5grp,self.dim,coords)
         
     @staticmethod
     def appendVertices_static(h5grp, dim: int, coords: np.ndarray):
@@ -284,7 +289,8 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
             ds=self._h5grp.create_dataset(self.GRP_FIELDS+'/'+fieldID.name,shape=shape,**kw)
             hq=Hdf5RefQuantity(dataset=ds,unit=unit)
         else:
-            hq=Hdf5OwningRefQuantity(mode=h5mode,h5path=h5path,h5loc=self.GRP_FIELDS+'/'+fieldID.name,unit=unit)
+            # the unit is stored with the dataset, which does not exist before allocateDataset
+            hq=Hdf5OwningRefQuantity(mode=h5mode,h5path=h5path,h5loc=self.GRP_FIELDS+'/'+fieldID.name)
             hq.allocateDataset(shape=shape,unit=unit,**kw)
         hq.dataset.attrs['fieldType']=fieldType.name
         hq.dataset.attrs['valueType']=valueType.name
