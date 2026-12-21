@@ -81,7 +81,7 @@ try:
         else:
             print('result', sorted(names))
 except Exception as e:
-    print('error', type(e).__name__, e)
+    print('error', f'ssl={Pyro5.config.SSL}', type(e).__name__, e)
 '''
 
 
@@ -138,6 +138,9 @@ def test_tls_peers_refused(pki, running, who):
            'foreign': tlsEnv(pki, 'foreign')}[who]
     out = client(env, port)
     assert out.startswith('error'), out
+    # the client without a certificate really tried TLS (Pyro's own PYRO_SSL settings, which importing mupif used to
+    # switch off: it then connected without TLS)
+    assert ('ssl=True' in out) == (who != 'plain'), out
     # the nameserver keeps serving
     assert client(tlsEnv(pki, 'client'), port).startswith('result')
 
@@ -188,6 +191,14 @@ def test_tls_contexts_trust_the_ca_only(pki):
 
 
 CONFIG = 'import Pyro5, mupif as mp; print(Pyro5.config.SSL, mp.pyroutil.tlsEnvironment())'
+
+
+def test_tls_off_leaves_pyro_settings(pki):
+    'Without MUPIF_SSL_*, importing mupif leaves Pyro\'s own PYRO_SSL* settings in effect (it switched them off).'
+    env = tlsEnv(pki, None, PYRO_SSL='1', PYRO_SSL_CACERTS=str(pki['ca']))
+    res = subprocess.run([sys.executable, '-c', CONFIG], env=env, capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().splitlines()[-1] == 'True {}'
 
 
 def test_tls_from_environment(pki):

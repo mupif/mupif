@@ -239,11 +239,17 @@ def configureTLS(cert: Optional[str] = None, key: Optional[str] = None, ca: Opti
     """
     global _tls
     if cert is None and ca is None:
+        # only what configureTLS turned on is turned off: Pyro's own PYRO_SSL* settings, if any, stay in effect
+        # (they used to be switched off by the call made when mupif is imported)
         if _tls is not None:
             log.info('Pyro TLS off')
-        _tls = None
-        Pyro5.socketutil.get_ssl_context = _pyroGetSslContext
-        Pyro5.config.SSL = False
+            _tls = None
+            Pyro5.socketutil.get_ssl_context = _pyroGetSslContext
+            Pyro5.config.SSL = False
+            Pyro5.config.SSL_REQUIRECLIENTCERT = False
+            Pyro5.config.SSL_SERVERCERT = Pyro5.config.SSL_CLIENTCERT = ''
+            Pyro5.config.SSL_SERVERKEY = Pyro5.config.SSL_CLIENTKEY = ''
+            Pyro5.config.SSL_CACERTS = ''
         return None
     if not cert or not ca:
         raise ValueError('Pyro TLS needs both a certificate (MUPIF_SSL_CERT) and the CA certificate (MUPIF_SSL_CA)')
