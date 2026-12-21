@@ -82,15 +82,41 @@ def schedmon(timeout:float=1):
 #
 # ns subcommands
 #
-app.add_typer(ns_app := typer.Typer(), name='ns',)
-# call "ns list" if only "ns" is given
+app.add_typer(ns_app := typer.Typer(help='The nameserver: list its entries (default), or run one'), name='ns',)
 
 
 @ns_app.callback(invoke_without_command=True)
+def ns_default(ctx: typer.Context):
+    # "ns" alone lists; the callback used to be the list command itself, so "ns <subcommand>" listed first
+    if ctx.invoked_subcommand is None:
+        list()
+
+
 @ns_app.command()
 def list():
+    'List the entries of the nameserver.'
     import mupif.monitor
     print_json_data(mupif.monitor.nsInfo())
+
+
+@ns_app.command('serve')
+def ns_serve(host: str = typer.Option('127.0.0.1', help='address to listen on (the VPN address of the host, not 0.0.0.0)'),
+             port: int = typer.Option(9090, help='port'),
+             storage: typing.Optional[str] = typer.Option(None, help='Pyro storage of the entries, e.g. sql:/path/ns.sqlite (default: in memory)'),
+             broadcast: bool = typer.Option(False, help='answer UDP broadcast lookups (on all interfaces)')):
+    '''
+    Run a nameserver, with Pyro TLS if MUPIF_SSL_* are set.
+
+    Unlike pyro5-ns, it takes its TLS configuration from MUPIF_SSL_* (as all MuPIF processes), trusting the
+    deployment's CA only, and it serves each connection in a thread of its own.
+    '''
+    import Pyro5, Pyro5.nameserver
+    import mupif.pyroutil
+    # a multiplex server is held up by a client that connects and sends nothing
+    Pyro5.config.SERVERTYPE = 'thread'
+    tls = mupif.pyroutil.tlsConfig()
+    print(f'Nameserver on {host}:{port}, TLS {"on (" + tls.cert + ")" if tls else "off"}, storage {storage or "memory"}', flush=True)
+    Pyro5.nameserver.start_ns_loop(host, port, enableBroadcast=broadcast, storage=storage)
 
 
 #

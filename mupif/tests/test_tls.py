@@ -285,3 +285,31 @@ def test_tls_files_bound_into_container(tmp_path, tlsOn):
     assert {k: v for k, v in inside.items() if k.startswith('MUPIF_SSL_')} == tlsOn.environment()
     mp.pyroutil.configureTLS(None)
     assert not any(a.endswith('.crt:ro') for a in la.command(['-c', 'pass'], workDir=str(tmp_path)))
+
+
+def test_ns_serve(pki):
+    'mupif-cli ns serve: a nameserver with the MUPIF_SSL_* configuration (pyro5-ns knows PYRO_SSL* only), served by threads.'
+    from mupif.tests.test_modelserver import waitPort
+    port = availablePort(9500, 9599)
+    p = subprocess.Popen([sys.executable, '-m', 'mupif.cli', 'ns', 'serve', '--host', '127.0.0.1', '--port', str(port)],
+                         env=tlsEnv(pki, 'server'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+    try:
+        assert 'TLS on' in p.stdout.readline()
+        waitPort(('127.0.0.1', port), timeout=30)
+        assert client(tlsEnv(pki, 'client'), port).startswith('result')
+        assert client(tlsEnv(pki, None), port).startswith('error')
+    finally:
+        p.kill()
+        p.wait(10)
+        p.stdout.close()
+
+
+def test_ns_subcommands_do_not_list(monkeypatch):
+    '"mupif-cli ns" lists the nameserver; "ns serve" does not (the group callback was the list command, run before any subcommand).'
+    from typer.testing import CliRunner
+    import mupif.monitor
+    from mupif.cli import app
+    calls = []
+    monkeypatch.setattr(mupif.monitor, 'nsInfo', lambda: calls.append(1) or {})
+    assert CliRunner().invoke(app, ['ns']).exit_code == 0 and calls == [1]
+    assert CliRunner().invoke(app, ['ns', 'serve', '--help']).exit_code == 0 and calls == [1]
