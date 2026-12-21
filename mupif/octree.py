@@ -34,7 +34,9 @@ import collections
 
 debug = 0
 refineLimit = 400  # refine cell if number of items exceeds this treshold value
-maxSubdivLevel=10 
+#: Octants of this level are not divided any more: they keep any number of items (for example coincident vertices,
+#: which no subdivision can separate).
+maxSubdivLevel=10
 
 log=logging.getLogger(__name__)
 
@@ -147,7 +149,7 @@ class Octant_py(object):
         if self.containsBBox(bbox):
             if self.isTerminal():
                 self.data.append(ItemBbox(item,bbox))
-                if len(self.data) > refineLimit:
+                if len(self.data) > refineLimit and self.level < maxSubdivLevel:
                     if debug: print(f'Octant_py insert: {refineLimit=} reached ({len(self.data)=}), subdividing...')
                     self.divide()
                     for itemBbox in self.data:
@@ -227,28 +229,65 @@ class Octree(localizer.Localizer):
     def __init__(self, origin, size, mask):
         """
         The constructor.
-        
+
+        The octants are always three-dimensional. A 1D or 2D octree (*origin* with 1 or 2 coordinates) is padded
+        to 3D: the missing coordinates are 0 and not subdivided, and the bounding boxes inserted or queried are
+        padded by :meth:`_bbox3d`.
+
         :param tuple origin: coordinates of lower left corner of the root octant.
         :param float size: dimension (size) of the root octant
         :param tuple mask: boolean tuple, where true values determine the coordinate indices in which octree octants are subdivided
         """
-        self.mask = mask
-        if len(origin)==2:
+        #: number of coordinates of the indexed space (1, 2 or 3)
+        self.dim = len(origin)
+        if not 1 <= self.dim <= 3 or len(mask) != self.dim:
+            raise ValueError(f'Octree: origin {tuple(origin)} and mask {tuple(mask)} must have the same length, 1 to 3.')
+        self.mask = tuple(mask)+(False,)*(3-self.dim)
+        origin = tuple(float(c) for c in origin)+(0.,)*(3-self.dim)
+        if self.dim<3:
             log.info(f'{origin=}, using py-based octant')
             self.root=Octant_py(octree=self, parent=None, origin=origin, size=size, level=0)
         else:
             log.info(f'{origin=}, FAST')
             self.root=Octant(octree=self, parent=None, origin=numpy.array(origin), size=size, level=0)
 
+    def _bbox3d(self, box):
+        """
+        The 3D box used in the octants for *box*. The coordinates of the indexed space (:attr:`dim`) are taken
+        from *box*; the others, and those *box* does not have, are unbounded: a 2D box matches any coordinate
+        the space does not have, and a 3D query of a 2D space ignores its third coordinate.
+
+        :param bbox.BBox box: box of an item or of a query
+        :return: *box* itself if the space and the box are 3D, else a 3D box
+        :rtype: bbox.BBox
+        """
+        n = len(box.coords_ll)
+        if n == 3 and self.dim == 3:
+            return box
+        inf = float('inf')
+        ll = [box.coords_ll[i] if i < min(n, self.dim) else -inf for i in range(3)]
+        ur = [box.coords_ur[i] if i < min(n, self.dim) else inf for i in range(3)]
+        return bbox.BBox(tuple(ll), tuple(ur))
+
     def insert(self, item, bbox):
         """
         Inserts given object into octree.
         See :func:`Octant.insert`
         """
-        self.root.insert(item, bbox)
+        self.root.insert(item, self._bbox3d(bbox))
 
     def insertCellArrayChunk(self,vertices,cellData,cellOffset,mesh):
-        self.root.insertCellArrayChunk(vertices,cellData,cellOffset,mesh)
+        if self.dim==3:
+            self.root.insertCellArrayChunk(vertices,cellData,cellOffset,mesh)
+            return
+        # the octant would insert the cells' 1D or 2D boxes unpadded
+        icd=0
+        cellNo=cellOffset
+        while icd<cellData.shape[0]:
+            cell=mesh.getCell(cellNo)
+            self.insert(cellNo,cell.getBBox())
+            icd+=cell.getNumberOfVertices()+1
+            cellNo+=1
 
     #def delete(self, item):
     #    """
@@ -267,7 +306,7 @@ class Octree(localizer.Localizer):
         # answer = []
         if debug:
             print("Octree: Looking for items containing bbox:", bbox)
-        self.root.getItemsInBBox(answer, bbox)
+        self.root.getItemsInBBox(answer, self._bbox3d(bbox))
         if debug:
             print("Octree: Items found:", answer)
         return answer
