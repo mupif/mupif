@@ -1,3 +1,5 @@
+import os
+import typing
 import typer
 import rich
 import rich.table
@@ -89,6 +91,41 @@ app.add_typer(ns_app := typer.Typer(), name='ns',)
 def list():
     import mupif.monitor
     print_json_data(mupif.monitor.nsInfo())
+
+
+#
+# tls subcommands: the CA and certificates of a deployment (mupif.tlscerts)
+#
+app.add_typer(tls_app := typer.Typer(help='Certificates for Pyro TLS (MUPIF_SSL_*)'), name='tls')
+
+
+@tls_app.command('ca')
+def tls_ca(directory: str = typer.Argument(..., help='directory of the CA (ca.crt, ca.key)'),
+           name: str = typer.Option('MuPIF deployment CA', help='common name of the CA'),
+           days: int = typer.Option(3650, help='validity in days')):
+    'Create the certificate authority of a deployment.'
+    import mupif.tlscerts
+    cert, key = mupif.tlscerts.makeCA(directory, name=name, days=days)
+    print(f'CA certificate: {cert}\nCA key (keep it off the nodes): {key}')
+
+
+@tls_app.command('issue')
+def tls_issue(directory: str = typer.Argument(..., help='directory of the CA, where the certificate is written'),
+              name: str = typer.Argument(..., help='name of the node (also the file name)'),
+              host: typing.List[str] = typer.Option([], '--host', help='IP address or DNS name its daemons are reached at (repeat for more)'),
+              days: int = typer.Option(825, help='validity in days'),
+              ca: typing.Optional[str] = typer.Option(None, help='directory of the CA, if not DIRECTORY')):
+    'Issue a certificate of a node (server and client authentication).'
+    import mupif.tlscerts
+    cert, key = mupif.tlscerts.issue(directory, name, host, days=days, caDir=ca)
+    print(f'Certificate: {cert}\nKey: {key}\nOn the node: MUPIF_SSL_CERT={cert} MUPIF_SSL_KEY={key} MUPIF_SSL_CA={os.path.join(ca or directory, "ca.crt")}')
+
+
+@tls_app.command('show')
+def tls_show(cert: str = typer.Argument(..., help='PEM certificate')):
+    'Show a certificate: subject, issuer, validity, hosts.'
+    import mupif.tlscerts
+    print_json_data(mupif.tlscerts.describe(cert))
 
 
 def main():
