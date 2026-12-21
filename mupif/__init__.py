@@ -29,7 +29,7 @@ import warnings
 This is a MuPIF module (Multi-Physics Integration Framework)
 """
 # Major.Minor.Patch
-__version__ = '2.3.0'
+__version__ = '2.4.0'
 __author__ = 'Borek Patzak, Vit Smilauer, Stanislav Sulc, Martin Horak'
 
 

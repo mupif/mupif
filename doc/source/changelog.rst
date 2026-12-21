@@ -4,8 +4,53 @@ ChangeLog
 Newest changes first. The changes of the platform are summarized together with the changes of
 this manual.
 
-MuPIF 3 (2023 -- 2026)
-------------------------
+Version 2.4.0 (2023 -- 2026)
+------------------------------
+
+Everything since 2.3.0 (2020). The entries below are newest first.
+
+Upgrading from 2.3
+   * **Update all machines together**: workflows, model and execution servers and the environments
+     of their jobs. Pickled objects and log records are refused (they let any process reaching a
+     Pyro daemon run code in it), so remote log lines between 2.3 and 2.4 are lost, and a job's
+     environment must have this mupif version (its arguments are in a file it reads).
+   * HDF5 files written by 2.3 store unit and time as pickles: they are read only with
+     ``allowPickle=True``, for files you trust.
+   * Metadata: runtime state is under ``Execution`` (``Status``, ``Progress``, dates, user,
+     host); ``Timeout`` stays a top-level declaration and ``Execution.Timeout`` is a deprecated
+     alias. Misspelt EDMMapping keys and unit names that do not parse are refused.
+   * Execution servers read ``file://`` images only from configured directories
+     (``imageDirs``, ``MUPIF_APPTAINER_IMAGE_DIRS``).
+   * Python 3.11 or newer. ``scipy``, ``asyncssh``, ``jsonpickle``, ``setproctitle``, ``config``
+     and ``pytest`` are no longer installed with mupif; the optional ones are extras:
+     ``pip install mupif[vtk]`` (VTK files), ``mupif[numexpr]`` (``AnalyticalField``).
+   * Heavy data are stored in double precision by default (were float32): files of the same
+     data are larger.
+   * ``UnstructuredMesh.merge`` returns where the other mesh's vertices and cells went, and
+     refuses meshes labelling only some of them or with duplicate labels.
+   * Pyro TLS is available but off by default (:ref:`sect-pyro-tls`).
+   * The WireGuard keys once committed in ``tools/vpn/wireguard`` are public: never use them.
+
+Packaging, CI and the VPN test (12/2026)
+   ``pyproject.toml`` replaces ``setup.py``: the runtime dependencies are those mupif imports,
+   with the extras ``vtk``, ``numexpr``, ``test`` and ``docs``; ``requirements.txt`` pins the
+   tested versions of the same packages (checked by a test); the repository's ``tools`` directory
+   is no longer installed as a package. CI checks unused variables and bare ``except`` (flake8),
+   pins its third-party action by commit, and installs the wheel into a clean environment. The
+   VPN test generates its WireGuard keys for each run (none are committed any more) and mounts them
+   into its containers; the Docker image is marked as a test image.
+
+Numerics and data (12/2026)
+   Fields and meshes: cell-based fields evaluate to the value of the cell containing the point;
+   points on the boundary of a uniform grid are found; the localizers work for 2D meshes,
+   coincident vertices and mixed cell types read from HDF5, are rebuilt when a mesh is set up again
+   or heavy data are appended, and are built much faster (vectorised: a heavy mesh of 117649 cells
+   in 0.3 s instead of 6 s, its 125000 vertices in 0.2 s instead of 27 s); merging meshes without
+   labels concatenates them. Heavy data keep double precision; temporary HDF5 files are removed
+   with their objects (no leaked files or descriptors). ``TemporalField`` honours ``epsTime`` and
+   travels over Pyro; VTK XML files are read; quadrilateral integration rules are exact to the
+   order asked; ``Timer``, ``MemoryLookupTable``, ``AnalyticalField``, the ``ConstantField``
+   localizer and tensor-valued ``TemporalProperty`` work again; ``getIPfromUri`` handles IPv6.
 
 Pyro TLS (12/2026)
    Optional TLS for all Pyro connections, with certificates on both sides issued by the platform's

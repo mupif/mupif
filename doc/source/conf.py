@@ -22,8 +22,12 @@ copyright = '2010-2026, Bořek Patzák, Vít Šmilauer and contributors'
 author = 'Bořek Patzák, Vít Šmilauer'
 # (Czech Technical University, Faculty of Civil Engineering, Department of Mechanics, Thákurova 7, 16629, Prague, Czech Republic.)'
 
-# The full version, including alpha/beta/rc tags
-release = '3.x'
+# The full version, including alpha/beta/rc tags: mupif.__version__, read from the source (not imported, so that
+# it is the version of this tree even when another mupif is installed)
+import os as _os, re as _re
+with open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'mupif', '__init__.py'), encoding='utf-8') as _f:
+    release = _re.search(r"^__version__ = '([^']+)'", _f.read(), _re.M).group(1)
+version = '.'.join(release.split('.')[:2])
 
 
 # -- General configuration ---------------------------------------------------

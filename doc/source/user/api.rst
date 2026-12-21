@@ -62,7 +62,7 @@ Class hierarchy
 
 .. note::
 
-   The base classes were renamed in MuPIF 3: ``MupifObject`` is now :obj:`~mupif.Data`,
+   The base classes were renamed in MuPIF 2.4: ``MupifObject`` is now :obj:`~mupif.Data`,
    ``MupifObjectBase`` is :obj:`~mupif.WithMetadata`, ``Dumpable`` is :obj:`~mupif.BareData`,
    ``MupifBaseModel`` is :obj:`~mupif.ObjectBase`, ``JobManager`` / ``SimpleJobManager`` is
    :obj:`~mupif.ModelServer` (:numref:`sect-distributed-model`), and ``HeavyDataHandle`` is
