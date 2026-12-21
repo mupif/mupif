@@ -497,11 +497,16 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
         """
         Initializes the receicer according to given vertex and cell lists.
 
+        Localizers and label maps built for earlier vertices and cells are discarded.
+
         :param list vertexList: A tuple of vertices
         :param list cellList: A tuple of cells
         """
         self.vertexList = vertexList
         self.cellList = cellList
+        self._setDirty()
+        self._vertexDict = None
+        self._cellDict = None
 
 
     def copy(self) -> typing.Self:

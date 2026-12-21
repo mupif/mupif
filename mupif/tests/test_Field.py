@@ -147,6 +147,26 @@ class Field_TestCase(unittest.TestCase):
         res = self.f6.evaluate(np.array([(2., 2., 2.), (1.5, 1.5, 1.5)]))
         np.testing.assert_allclose(res.value[:, 0], [24., 18.])
 
+    def test_evaluate_cell_based(self):
+        # cells are numbered 1, 2, 3; the values of a cell-based field are in the order of the mesh's cells
+        f = field.Field(mesh=self.mesh, fieldID=DataID.FID_Displacement, valueType=ValueType.Scalar, time=0*mupif.Q.s,
+                        quantity=[(10,), (20,), (30,)]*mupif.U.m, fieldType=FieldType.FT_cellBased)
+        for i, expected in enumerate((10, 20, 30)):
+            centroid = np.mean([v.getCoordinates() for v in self.mesh.getCell(i).getVertices()], axis=0)
+            np.testing.assert_array_equal(f.evaluate(tuple(centroid)).getValue(), (expected,))
+
+    def test_setup_resets_localizer(self):
+        # a localizer built for the old cells is not used for the new ones
+        # the centroid of the old triangle has the mean of its vertex values
+        np.testing.assert_allclose(self.f5.evaluate((19/3, 8., 0.)).getValue(), (4.,))
+        m = self.f5.getMesh()
+        m.setup([mkVertex(0, 0, (0., 0., 0.)), mkVertex(1, 1, (1., 0., 0.)), mkVertex(2, 2, (0., 1., 0.))],
+                [cell.Triangle_2d_lin(mesh=m, number=0, label=0, vertices=(0, 1, 2))])
+        self.assertEqual(m.vertexLabel2Number(2), 2)
+        np.testing.assert_array_equal(self.f5.evaluate((.25, .25, 0.)).getValue(), (3.75,))
+        with self.assertRaises(ValueError):
+            self.f5.evaluate((19/3, 8., 0.))
+
     def test_getVertexValue(self):
         self.assertEqual(self.f1.getVertexValue(0).getValue(), (0,))
         self.assertEqual(self.f1.getVertexValue(1).getValue(), (12,))

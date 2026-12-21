@@ -393,9 +393,13 @@ class Field(FieldBase,HeavyConvertible):
         cells = self.mesh.getCellLocalizer().getItemsInBBox(bbox.BBox([c-eps for c in position], [c+eps for c in position]))
         # answer=None
         if len(cells):
-            # localizer in the newer version returns cell id, not the cell object, check that here
+            # the localizer returns cell indices (positions in the mesh, as the values of a cell-based field are
+            # ordered), not Cell.number, which need not start at 0
             if isinstance(next(iter(cells)), int):
-                cells = [self.mesh.getCell(ic) for ic in cells]
+                indexed = [(ic, self.mesh.getCell(ic)) for ic in cells]
+            else:
+                indexed = [(c.number, c) for c in cells]
+            cells = [c for ic, c in indexed]
 
             if self.fieldType == FieldType.FT_vertexBased:
                 for icell in cells:
@@ -428,12 +432,12 @@ class Field(FieldBase,HeavyConvertible):
                 # in case of cell based fields do compute average of cell values containing point
                 # this typically happens when point is on the shared edge or vertex
                 answer = []
-                for icell in cells:
+                for ic, icell in indexed:
                     if icell.containsPoint(position):
                         if debug:
                             log.debug(icell.getVertices())
                         try:
-                            answer.append(self.value[icell.number])
+                            answer.append(self.value[ic])
                         except IndexError:
                             log.error('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
                             log.error(icell.getVertices())
