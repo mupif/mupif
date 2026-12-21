@@ -52,11 +52,13 @@ class GaussIntegrationRule_TestCase(unittest.TestCase):
         self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 1) == 4)
         self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 2) == 4)
         self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 3) == 4)
-        self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 4) == 5)
-        self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 5) == 6)
-        self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 6) == 7)
-        self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 7) == 8)
-        self.assertTrue(rule.getRequiredNumberOfPoints(cgt, 8) == -1)
+        # n×n Gauss points, exact up to order 2n-1 in each direction (this used to give 5, 6, 7, 8)
+        self.assertEqual(rule.getRequiredNumberOfPoints(cgt, 4), 9)
+        self.assertEqual(rule.getRequiredNumberOfPoints(cgt, 5), 9)
+        self.assertEqual(rule.getRequiredNumberOfPoints(cgt, 6), 16)
+        self.assertEqual(rule.getRequiredNumberOfPoints(cgt, 7), 16)
+        self.assertEqual(rule.getRequiredNumberOfPoints(cgt, 8), -1)
+        self.assertIsInstance(rule.getRequiredNumberOfPoints(cgt, 3), int)
 
 
 # python test_Cell.py for stand-alone test being run

@@ -103,8 +103,10 @@ class GaussIntegrationRule(IntegrationRule):
             else:
                 return -1
         elif cgt == cellgeometrytype.CGT_QUAD:
-            requiredNIP = max((order + 1) / 2, 2)
+            # tensor product of Gauss rules: n points per direction are exact up to order 2n-1, so
+            # n=ceil((order+1)/2), at least 2; the rule has n*n points
+            requiredNIP = max((order + 2) // 2, 2)
             if requiredNIP > 4:
                 return -1
             else:
-                return requiredNIP*2
+                return requiredNIP**2
