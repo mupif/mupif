@@ -135,6 +135,18 @@ class Field_TestCase(unittest.TestCase):
         np.testing.assert_array_equal(self.f1.evaluate((1000, 2500, 0)*au.mm).getValue(), (93.5,))
         self.assertRaises(au.UnitConversionError, lambda: self.f1.evaluate((1, 2, 3)*au.s))
 
+    def test_evaluate_many_points(self):
+        # positions are given one point per row, for any number of points (not only 3)
+        points = [(1., 2.5, 0.), (3., 1., 0.), (1., 2.5, 0.), (3., 1., 0.)]
+        expected = [93.5, 53., 93.5, 53.]
+        for n in (1, 2, 4, 100):
+            pos = np.array([points[i % 4] for i in range(n)])
+            res = self.f1.evaluate(pos)
+            self.assertEqual(res.shape, (n, 1))
+            np.testing.assert_allclose(res.value[:, 0], [expected[i % 4] for i in range(n)])
+        res = self.f6.evaluate(np.array([(2., 2., 2.), (1.5, 1.5, 1.5)]))
+        np.testing.assert_allclose(res.value[:, 0], [24., 18.])
+
     def test_getVertexValue(self):
         self.assertEqual(self.f1.getVertexValue(0).getValue(), (0,))
         self.assertEqual(self.f1.getVertexValue(1).getValue(), (12,))
