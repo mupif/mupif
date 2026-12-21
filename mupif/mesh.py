@@ -375,6 +375,9 @@ class Mesh(baredata.BareData):
 
     def getVertexLocalizer(self):
         """
+        The vertex localizer, built on first use: an :class:`~mupif.octree.Octree` of vertex indices, inserted
+        at once (:meth:`mupif.octree.Octree.insertArrays`).
+
         :return: Returns the vertex localizer.
         :rtype: Octree
         """
@@ -390,11 +393,9 @@ class Mesh(baredata.BareData):
             if debug: 
                 t0 = time.perf_counter()
                 print("Mesh: setting up vertex octree ...\nminc=", minc, "size:", size, "mask:", mask, "\n")
-            # add mesh vertices into octree
-            for iv, vertex in enumerate(self.vertices()):
-                if debug:
-                    print(f'  {iv=}, {vertex=}')
-                self._vertexOctree.insert(iv, vertex.getBBox())
+            # add mesh vertices into octree, all at once (a vertex's box is its point)
+            coords = [vertex.coords for vertex in self.vertices()]
+            self._vertexOctree.insertArrays(range(len(coords)), coords, coords)
             if debug:
                 print("done in ", time.perf_counter() - t0, "[s]")
 
@@ -402,7 +403,8 @@ class Mesh(baredata.BareData):
 
     def getCellLocalizer(self):
         """
-        Get the cell localizer.
+        Get the cell localizer, built on first use: an :class:`~mupif.octree.Octree` of cell indices, with the
+        boxes of :meth:`mupif.cell.Cell.getBBox` inserted at once (:meth:`mupif.octree.Octree.insertArrays`).
 
         :return: Returns the cell localizer.
         :rtype: Octree
@@ -428,8 +430,13 @@ class Mesh(baredata.BareData):
             print('Octree ctor: ', time.time()-t0)
             print("Mesh: setting up cell octree ...\nminc=", minc, "size:", size, "mask:", mask, "\n")
         import tqdm
-        for ic, cell in enumerate(tqdm.tqdm(self.cells(), unit=' cells', total=self.getNumberOfCells())):
-            self._cellOctree.insert(ic, cell.getBBox())
+        # the boxes cell by cell (Cell.getBBox pads them), then inserted all at once
+        lls, urs = [], []
+        for cell in tqdm.tqdm(self.cells(), unit=' cells', total=self.getNumberOfCells()):
+            bb = cell.getBBox()
+            lls.append(bb.coords_ll)
+            urs.append(bb.coords_ur)
+        self._cellOctree.insertArrays(range(len(lls)), lls, urs)
         if debug:
             print("done in ", time.time() - t0, "[s]")
         return self._cellOctree

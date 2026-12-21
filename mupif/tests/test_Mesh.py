@@ -143,6 +143,23 @@ class Mesh_TestCase(unittest.TestCase):
         self.assertEqual(self.mesh3.getCell(2).getVertices()[0].label, 16)
         self.assertEqual(self.mesh3.getCell(2).getVertices()[1].label, 5)
 
+    def test_localizers_bulk(self):
+        # both localizers insert all items at once (Octree.insertArrays), not one by one, and find what brute force finds
+        from unittest import mock
+        mio=mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.1)
+        m=mesh.UnstructuredMesh.makeFromMeshioPointsCells(mio.points,mio.cells)
+        with mock.patch.object(octree.Octree,'insert',side_effect=AssertionError('inserted one by one')):
+            vloc,cloc=m.getVertexLocalizer(),m.getCellLocalizer()
+            loc2=self.mesh3.getCellLocalizer()
+        coords=np.array([v.coords for v in m.vertices()])
+        boxes=[c.getBBox() for c in m.cells()]
+        self.assertGreater(len(boxes),octree.refineLimit)
+        for q in np.random.default_rng(0).random((20,3)):
+            qbox=bbox.BBox(tuple(q-.15),tuple(q+.15))
+            self.assertEqual(vloc.getItemsInBBox(qbox),{i for i,c in enumerate(coords) if qbox.containsPoint(c)})
+            self.assertEqual(cloc.getItemsInBBox(qbox),{i for i,b in enumerate(boxes) if b.intersects(qbox)})
+        self.assertEqual(loc2.getItemsInBBox(bbox.BBox((2.,4.),(2.,4.))),{0})
+
     def test_vertexLocalizer_debug(self):
         # the debug output of the vertex localizer used time.clock, removed in Python 3.8
         from unittest import mock

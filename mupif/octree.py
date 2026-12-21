@@ -103,6 +103,7 @@ class Octant_py(object):
         # the receiver's box as arrays, for the vectorised tests (see _hits)
         self._ll = numpy.array(origin, dtype=float)
         self._ur = self._ll+size*numpy.array(octree.mask, dtype=bool)
+        self._flatChildren = None
         self._clearData()
         if debug: print(f'Octree {level=} init: {origin=}, {size=}')
 
@@ -180,6 +181,7 @@ class Octant_py(object):
         if not self.isTerminal(): raise RuntimeError("Could not divide non-terminal octant (programming error)")
         if self.level>maxSubdivLevel: raise RuntimeError(f'Subdivision {maxSubdivLevel=} reached. ?!')
         self.children = []
+        self._flatChildren = None
         for i in range(self.octree.mask[0]+1):
             self.children.append([])
             for j in range(self.octree.mask[1]+1):
@@ -267,10 +269,12 @@ class Octant_py(object):
 
     def _childList(self):
         """
-        :return: the children octants, as :meth:`childrenIJK` orders them
+        :return: the children octants, as :meth:`childrenIJK` orders them (cached after :meth:`divide`)
         :rtype: list(Octant_py)
         """
-        return [self.children[i][j][k] for i, j, k in self.childrenIJK()]
+        if self._flatChildren is None:
+            self._flatChildren = [self.children[i][j][k] for i, j, k in self.childrenIJK()]
+        return self._flatChildren
 
     #def delete(self, item, itemBBox=None):
     #    """
