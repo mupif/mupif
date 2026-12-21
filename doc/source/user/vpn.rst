@@ -87,7 +87,9 @@ thermo-mechanical workflow on two model servers, which may run on different comp
 
 The CI tests of mupif include a complete VPN setup in Docker (a hub with the nameserver and three
 clients on separate networks, running example 07), see ``tools/vpn/wireguard`` in the mupif
-repository.
+repository. Its keys are generated for each test run and never committed. Generate the keys of a
+real VPN on its own machines (``wg genkey``); never use keys copied from a repository: the keys
+once committed in ``tools/vpn/wireguard`` (in the git history) are public.
 
 
 .. _sect-monitor:
