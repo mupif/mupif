@@ -49,7 +49,9 @@ def tlsEnv(pki, name, **extra):
 
 
 NAMESERVER = r'''
-import sys, time, mupif as mp
+import sys, time, Pyro5, mupif as mp
+if len(sys.argv) > 2:
+    Pyro5.config.SERVERTYPE = sys.argv[2]
 ns = mp.pyroutil.runNameserverBg(nshost='127.0.0.1', nsport=int(sys.argv[1]))
 print('ready', flush=True)
 time.sleep(120)
@@ -111,7 +113,7 @@ def running():
     r.stop()
 
 
-def client(env, *args, timeout=30):
+def client(env, *args, timeout=60):
     'Run CLIENT; return its last output line.'
     out = subprocess.run([sys.executable, '-c', CLIENT, *map(str, args)], env=env, capture_output=True, text=True,
                          encoding='utf-8', timeout=timeout).stdout
@@ -154,6 +156,23 @@ def test_tls_hostname(pki, running):
     out = client(tlsEnv(pki, 'client'), port)
     assert out.startswith('error') and 'CERTIFICATE_VERIFY_FAILED' in out, out
     assert client(tlsEnv(pki, 'client', MUPIF_SSL_CHECK_HOSTNAME='0'), port).startswith('result')
+
+
+def test_tls_silent_connection_blocks_nobody(pki, running):
+    '''
+    A connection which sends nothing (no certificate needed) does not hold up other clients of a thread server (the
+    TLS handshake was done in accept(), in the one accepting thread).
+
+    A multiplex server is held up by it with or without TLS: it reads Pyro's handshake message right after accepting.
+    '''
+    import socket
+    port = availablePort(9500, 9599)
+    running.start(NAMESERVER, tlsEnv(pki, 'server'), port, 'thread')
+    with socket.create_connection(('127.0.0.1', port)):
+        t0 = time.time()
+        assert client(tlsEnv(pki, 'client'), port, timeout=30).startswith('result')
+        # the client process itself takes a few seconds (importing mupif); blocked, it took as long as the silent connection
+        assert time.time() - t0 < 15
 
 
 def test_tls_contexts_trust_the_ca_only(pki):

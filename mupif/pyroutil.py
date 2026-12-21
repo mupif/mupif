@@ -141,6 +141,21 @@ _tls: Optional[tuple] = None
 _pyroGetSslContext = Pyro5.socketutil.get_ssl_context
 
 
+class _DeferredHandshakeContext(ssl.SSLContext):
+    """
+    A server context whose sockets do the TLS handshake at their first read or write, not in ``accept()``.
+
+    Pyro wraps its listening socket, and the sockets it accepts inherit ``do_handshake_on_connect``: with the
+    default (True), ``accept()`` waits for the client's handshake. Pyro accepts in one thread (or in the
+    single loop of a multiplex server), so a client which connects and sends nothing -- no certificate is
+    needed for that -- stopped every other connection until it went away. Deferred, the handshake runs in the
+    thread serving the connection (thread server), or once data arrive (multiplex): as before TLS, where a
+    silent connection held a worker thread at most.
+    """
+    def wrap_socket(self, sock, server_side=False, do_handshake_on_connect=True, *args, **kw):
+        return super().wrap_socket(sock, server_side, False if server_side else do_handshake_on_connect, *args, **kw)
+
+
 def tlsContexts(cfg: TLSConfig) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     """
     Return the server and client TLS contexts of *cfg*.
@@ -157,7 +172,7 @@ def tlsContexts(cfg: TLSConfig) -> tuple[ssl.SSLContext, ssl.SSLContext]:
     for f, what in ((cfg.cert, 'certificate'), (cfg.key, 'key'), (cfg.ca, 'CA certificate')):
         if f and not os.path.isfile(f):
             raise FileNotFoundError(f'{what} {f} not found')
-    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server = _DeferredHandshakeContext(ssl.PROTOCOL_TLS_SERVER)
     client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     for ctx in server, client:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
