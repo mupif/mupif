@@ -388,3 +388,15 @@ def test_ns_subcommands_do_not_list(monkeypatch):
     monkeypatch.setattr(mupif.monitor, 'nsInfo', lambda: calls.append(1) or {})
     assert CliRunner().invoke(app, ['ns']).exit_code == 0 and calls == [1]
     assert CliRunner().invoke(app, ['ns', 'serve', '--help']).exit_code == 0 and calls == [1]
+
+
+def test_deprecated_alias_only(pki):
+    'connectNameServer (the old name) warns; _keepNameForTLS, added before it, does not (it took its decorator).'
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        mp.pyroutil._keepNameForTLS('localhost', '127.0.0.1')
+        assert not [x for x in w if issubclass(x.category, DeprecationWarning)]
+        with pytest.raises(Exception):
+            mp.pyroutil.connectNameServer(nshost='127.0.0.1', nsport=availablePort(9500, 9599), timeOut=0.5)
+        assert [x for x in w if 'renamed to connectNameserver' in str(x.message)]

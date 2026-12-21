@@ -398,7 +398,6 @@ def locateNameserver(nshost=None, nsport=0, server=False, return_src=False):
         return None, 0, 'fallback-client'
 
 
-@deprecated.deprecated('renamed to connectNameserver')
 def _keepNameForTLS(host: str, peer: str) -> bool:
     """
     Whether :func:`connectNameserver` keeps the host *name* of the nameserver rather than the address *peer* it answered at.
@@ -422,6 +421,7 @@ def _keepNameForTLS(host: str, peer: str) -> bool:
         return False
 
 
+@deprecated.deprecated('renamed to connectNameserver')
 def connectNameServer(*args, **kw): return connectNameserver(*args, **kw)
 
 
