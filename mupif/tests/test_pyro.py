@@ -200,3 +200,14 @@ class MupifObject_TestCase(unittest.TestCase):
         pro2=pro1.getPyroProxyAsReturnValue(uri)
         self.assertEqual(pro2.strValue().getValue(),'foobar')
 
+
+
+def test_getIPfromUri():
+    # IPv6 addresses (in brackets) were not matched
+    import mupif.pyroutil as pu
+    assert pu.getIPfromUri('PYRO:obj_1@127.0.0.1:5555') == '127.0.0.1'
+    assert pu.getIPfromUri('PYRO:obj_1@[::1]:5555') == '::1'
+    assert pu.getIPfromUri('PYRO:obj_1@[fd00:1::5]:5555') == 'fd00:1::5'
+    assert pu.getIPfromUri('PYRO:obj_1@host-a.example:5555') == 'host-a.example'
+    assert pu.getIPfromUri('PYRO:obj_1@./u:/tmp/sock') is None
+    assert pu.getIPfromUri('garbage') is None

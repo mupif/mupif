@@ -1221,19 +1221,21 @@ def modelServerTags(jobman) -> set[str]:
 
 def getIPfromUri(uri):
     """
-    Returns IP address of the server hosting given URI, e.g. return 127.0.0.1 from string 
-    PYRO:obj_b178eed8e1994135adf9864725f1d50f@127.0.0.1:5555
-    :param str uri: URI from an object
+    Returns IP address of the server hosting given URI, e.g. return 127.0.0.1 from string
+    PYRO:obj_b178eed8e1994135adf9864725f1d50f@127.0.0.1:5555, or ::1 from ...@[::1]:5555 (IPv6).
 
-    :return: IP address 
-    :rtype: string
+    :param uri: URI of an object (str or :class:`Pyro5.core.URI`)
+    :return: the host (an address or a name), None if *uri* is not a URI with a host and port (for example a Unix
+        socket)
+    :rtype: str or None
     """
-    match = re.search(r'@([\w\.]+)\:\d+$', str(uri))
-    if match:
-        return match.group(1)
-    else:
+    try:
+        host = Pyro5.core.URI(str(uri)).host
+    except Pyro5.errors.PyroError:
+        host = None
+    if host is None:
         log.error("getIPfromUri: uri format mismatch (%s)" % uri)
-        return None
+    return host
 
 
 def getObjectFromURI(uri):
