@@ -26,6 +26,7 @@ import Pyro5.errors
 import Pyro5.nameserver
 import Pyro5.protocol
 import Pyro5.socketutil
+import ipaddress
 import zlib
 import ssl
 import typing
@@ -395,6 +396,29 @@ def locateNameserver(nshost=None, nsport=0, server=False, return_src=False):
 
 
 @deprecated.deprecated('renamed to connectNameserver')
+def _keepNameForTLS(host: str, peer: str) -> bool:
+    """
+    Whether :func:`connectNameserver` keeps the host *name* of the nameserver rather than the address *peer* it answered at.
+
+    It replaces a name by the address that answered, as Pyro tries only the first address of a name. With TLS and
+    host name checks (:func:`configureTLS`), the client checks the nameserver's certificate against what it connects
+    to: a certificate naming the host by its DNS name failed against the address. The name is therefore kept when
+    Pyro would connect to *peer* anyway (its first address).
+    """
+    cfg = tlsConfig()
+    if cfg is None or not cfg.checkHostname:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    try:
+        return Pyro5.socketutil.get_ip_address(host) == ipaddress.ip_address(peer.split('%')[0])
+    except (OSError, ValueError):
+        return False
+
+
 def connectNameServer(*args, **kw): return connectNameserver(*args, **kw)
 
 
@@ -428,8 +452,11 @@ def connectNameserver(nshost: Optional[str] = None, nsport: int = 0, timeOut: fl
             peer = conn.getpeername()[0]
             conn.close()
             if peer != nshost:
-                log.debug(f'Nameserver host {nshost} answered at {peer}; using that address.')
-                nshost = peer
+                if _keepNameForTLS(nshost, peer):
+                    log.debug(f'Nameserver host {nshost} answered at {peer}, where Pyro connects: keeping the name (TLS host name check).')
+                else:
+                    log.debug(f'Nameserver host {nshost} answered at {peer}; using that address.')
+                    nshost = peer
         except Exception:
             log.exception(f'Socket pre-check failed: can not connect to a LISTENING port of nameserver on {nshost}:{nsport}. Does a firewall block INPUT or OUTPUT on the port?')
             raise

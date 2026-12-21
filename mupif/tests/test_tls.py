@@ -178,6 +178,33 @@ def test_tls_silent_connection_blocks_nobody(pki, running):
         assert time.time() - t0 < 15
 
 
+CONNECT_BY_NAME = r'''
+import sys, mupif as mp
+try:
+    ns = mp.pyroutil.connectNameserver(nshost='localhost', nsport=int(sys.argv[1]))
+    print('result', sorted(ns.list()))
+except Exception as e:
+    print('error', type(e).__name__, e)
+'''
+
+
+def test_tls_nameserver_certificate_by_name(pki, running, tmp_path):
+    'A nameserver whose certificate names it by DNS name only is reached by that name (connectNameserver used the address).'
+    import Pyro5.socketutil
+    # where Pyro connects for "localhost" (::1 or 127.0.0.1, depending on the system)
+    addr = str(Pyro5.socketutil.get_ip_address('localhost'))
+    cert, key = tlscerts.issue(pki['ca'].parent, f'byname-{tmp_path.name}', ['localhost'])
+    import socket
+    with socket.socket(socket.AF_INET6 if ':' in addr else socket.AF_INET) as s:
+        s.bind((addr, 0))
+        port = s.getsockname()[1]
+    env = tlsEnv(pki, None, MUPIF_SSL_CERT=str(cert), MUPIF_SSL_KEY=str(key), MUPIF_SSL_CA=str(pki['ca']))
+    running.start(NAMESERVER.replace("nshost='127.0.0.1'", f"nshost={addr!r}"), env, port)
+    out = subprocess.run([sys.executable, '-c', CONNECT_BY_NAME, str(port)], env=tlsEnv(pki, 'client'), capture_output=True,
+                         text=True, encoding='utf-8', timeout=60).stdout.strip().splitlines()[-1]
+    assert out.startswith('result'), out
+
+
 def test_tls_contexts_trust_the_ca_only(pki):
     'The contexts trust the deployment CA only (Pyro\'s own also load the system CAs) and require the peer certificate.'
     import ssl
