@@ -76,7 +76,7 @@ class ConstantField(field.Field):  # TODO implement all abstract methods
         .. note:: This method has some issues related to https://sourceforge.net/p/mupif/tickets/22/ .
         """
         if self.mesh:  # if mesh provide, check if inside
-            cells = self.mesh.giveCellLocalizer().giveItemsInBBox(bbox.BBox([c-eps for c in position], [c+eps for c in position]))
+            cells = self.mesh.getCellLocalizer().getItemsInBBox(bbox.BBox([c-eps for c in position], [c+eps for c in position]))
             if len(cells):
                 return self.value
             else:
