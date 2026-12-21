@@ -120,5 +120,50 @@ class TemporalField_TestCase(unittest.TestCase):
             tf.writeXdmf(timeUnit=au.Unit('ms'))
 
 
+    def test_04_serialize(self):
+        # the metadata survive to_dict/from_dict and Pyro's serializer (as when passed to another process)
+        import Pyro5.serializers
+        tf = mp.DirTemporalField(dir=self.tmp)
+        for i, f in enumerate(self.displ[:3]):
+            tf.addField(f, userMetadata={'ordinal': i})
+        tf2 = mp.BareData.from_dict(tf.to_dict())
+        self.assertEqual(tf2.timeList(), [t*au.s for t in self.times[:3]])
+        self.assertEqual(tf2.timeMetadata(1*au.s).user, {'ordinal': 1})
+        self.assertEqual(tf2.timeMetadata(1*au.s)['user'], {'ordinal': 1})
+        self.assertEqual(tf2.evaluate(time=2*au.s, positions=(.1, .1, 0)), self.displ[2].evaluate(positions=(.1, .1, 0)))
+        ser = Pyro5.serializers.serializers['serpent']
+        tf3 = ser.loads(ser.dumps(tf))
+        self.assertIsInstance(tf3, mp.DirTemporalField)
+        self.assertEqual(tf3.timeList(), tf.timeList())
+        # times must be times
+        with self.assertRaises(ValueError):
+            mp.temporalfield._FieldMetadata(time=1*au.m, location={'field': 'f', 'mesh': 'm'})
+
+    def test_05_epsTime(self):
+        tf = mp.DirTemporalField(dir=self.tmp)
+        for f in self.displ[:3]:
+            tf.addField(f, userMetadata={})
+        self.assertEqual(tf.getField(1.001*au.s, epsTime=.01*au.s).getTime(), 1*au.s)
+        with self.assertRaises(ValueError):
+            tf.getField(1.001*au.s)
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            tf.getField(1.5*au.s, epsTime=.6*au.s)
+
+    def test_06_reopen(self):
+        h5path = self.tmp+'/single-06.h5'
+        with mp.SingleFileTemporalField(mode='overwrite', h5path=h5path) as tf:
+            for f in self.displ[:2]:
+                tf.addField(f, userMetadata={'kept': True})
+        # opening again lists each field once, and keeps the metadata of fields added in this process
+        tf.openData(mode='readonly')
+        self.assertEqual(tf.timeList(), [0*au.s, 1*au.s])
+        self.assertEqual(tf.timeMetadata(1*au.s).user, {'kept': True})
+        tf.closeData()
+        tf2 = mp.SingleFileTemporalField(mode='readonly', h5path=h5path)
+        tf2.openData(); tf2.closeData(); tf2.openData()
+        self.assertEqual(sorted(t.value for t in tf2.timeList()), [0., 1.])
+        tf2.closeData()
+
+
 if __name__ == '__main__':
     pytest.main([__file__])
