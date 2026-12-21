@@ -126,7 +126,8 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
     def getCellLocalizer(self):
         """
         The cell localizer (an :class:`~mupif.octree.Octree` of cell indices), built on first use. The cells' boxes
-        are computed from the connectivity read in chunks (see :meth:`_cellBBoxes`), not cell by cell from the file.
+        are computed from the connectivity read in chunks (see :meth:`_cellBBoxes`), not cell by cell from the file, and
+        each chunk is inserted at once (:meth:`mupif.octree.Octree.insertArrays`).
 
         :rtype: mupif.octree.Octree
         """
@@ -150,8 +151,7 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
                 # the chunk's connectivity ends where the next chunk starts (or at the end of the array)
                 c1=(offGrp[chunkStart+chunkSize] if nCells>chunkStart+chunkSize else None)
                 mn,mx=self._cellBBoxes(verts,np.array(connGrp[c0:c1]),offsets-c0)
-                for i in range(len(offsets)):
-                    self._cellOctree.insert(chunkStart+i,BBox(tuple(mn[i]),tuple(mx[i])))
+                self._cellOctree.insertArrays(np.arange(chunkStart,chunkStart+len(offsets)),mn,mx)
                 pbar.update(len(offsets))
         return self._cellOctree
 
