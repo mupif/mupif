@@ -102,6 +102,16 @@ class Leaks_TestCase(unittest.TestCase):
             self.assertTrue(os.path.exists(tmp+'/kept.h5'))
             self.assertFalse(os.path.exists(old))
 
+    def test_05_openData_default_mode(self):
+        # openData() without a mode opens in the object's mode (the default used to be a typing object)
+        h=mp.HeavyStruct(mode='create',schemaName='org.mupif.sample.grain',schemasJson=sampleSchemas_json)
+        grains=h.openData()
+        grains.resize(size=2)
+        h.closeData()
+        h.mode='readonly'
+        self.assertEqual(len(h.openData()),2)
+        h.closeData()
+
     def test_04_repack_cleans_up(self):
         from unittest import mock
         hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')

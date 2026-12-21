@@ -1123,9 +1123,12 @@ Each parent group defines a special property ``schema_fragment`` which returns t
         super().__init__(**kw)
 
     @pydantic.validate_call
-    def openData(self,mode=typing.Optional[HeavyDataBase_ModeChoice]):
+    def openData(self,mode: typing.Optional[HeavyDataBase_ModeChoice]=None):
         '''
         Return top context for the underlying HDF5 data. The context is automatically published through Pyro5 daemon, if the :obj:`HeavyStruct` instance is also published (this is true recursively, for all subcontexts). The contexts are unregistered when :obj:`HeavyStruct.closeData` is called (directly or via context manager).
+
+        :param mode: mode to open the storage in (see :class:`mupif.heavydata.HeavyDataBase`); None for the
+            current :attr:`mode`
         '''
         self.openStorage(mode=mode)
         extant=(self.h5group in self._h5obj and 'schema' in self._h5obj[self.h5group].attrs)
