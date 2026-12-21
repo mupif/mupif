@@ -23,7 +23,8 @@ Upgrading from 2.3
      (``imageDirs``, ``MUPIF_APPTAINER_IMAGE_DIRS``).
    * Python 3.11 or newer. ``scipy``, ``asyncssh``, ``jsonpickle``, ``setproctitle``, ``config``
      and ``pytest`` are no longer installed with mupif; the optional ones are extras:
-     ``pip install mupif[vtk]`` (VTK files), ``mupif[numexpr]`` (``AnalyticalField``).
+     ``pip install mupif[vtk]`` (VTK files), ``mupif[numexpr]`` (``AnalyticalField``). pydantic
+     must be older than 2.11 and numpydantic older than 2 (newer ones are not supported yet).
    * Heavy data are stored in double precision by default (were float32): files of the same
      data are larger.
    * ``UnstructuredMesh.merge`` returns where the other mesh's vertices and cells went, and
