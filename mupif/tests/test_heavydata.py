@@ -837,6 +837,23 @@ class HeavyMesh_TestCase(unittest.TestCase):
             self.assertEqual(loc.getItemsInBBox(mp.BBox((2.5,.2),(2.5,.2))),{2})
             self.assertEqual(loc.getItemsInBBox(mp.BBox((1.,.5),(1.,.5))),{0,1,3})
 
+    def test_vertexLocalizer(self):
+        # the vertex localizer is built from the vertex array, not vertex by vertex (getVertex), in 2D and 3D,
+        # and finds what brute force finds
+        from unittest import mock
+        cls=self.__class__
+        rng=np.random.default_rng(0)
+        for dim in (2,3):
+            with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/vloc{dim}.h5',mode='overwrite',dim=dim) as mesh:
+                verts=rng.random((3000,dim))
+                mesh.appendVertices(verts)
+                with mock.patch.object(mp.HeavyUnstructuredMesh,'getVertex',side_effect=AssertionError('read one by one')):
+                    loc=mesh.getVertexLocalizer()
+                for q in rng.random((20,dim)):
+                    expect=set(np.nonzero(np.all((verts>=q-.1)&(verts<=q+.1),axis=1))[0].tolist())
+                    self.assertEqual(loc.getItemsInBBox(mp.BBox(tuple(q-.1),tuple(q+.1))),expect)
+                self.assertIs(mesh.getVertexLocalizer(),loc)
+
     @pytest.mark.timeout(120)
     def test_localizerSpeed(self):
         # the localizer of ~5000 cells is built in less time than reading the boxes of a tenth of them cell by cell,

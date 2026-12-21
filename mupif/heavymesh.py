@@ -123,6 +123,34 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
             mx+=relPad*sz
         return mn,mx
 
+    @staticmethod
+    def _emptyOctree(verts):
+        """
+        An empty octree spanning the vertices (as :meth:`mupif.mesh.Mesh.getVertexLocalizer` sets it up from
+        :meth:`getGlobalBBox`).
+
+        :param numpy.ndarray verts: coordinates of all vertices of the mesh, one per row
+        :rtype: mupif.octree.Octree
+        """
+        minc, maxc = verts.min(axis=0), verts.max(axis=0)
+        size = float(max(maxc-minc))
+        mask = tuple(bool(y-x > 0.0) for x, y in zip(minc, maxc))
+        return octree.Octree(tuple(minc), size, mask)
+
+    def getVertexLocalizer(self):
+        """
+        The vertex localizer (an :class:`~mupif.octree.Octree` of vertex indices), built on first use from the
+        vertex array read at once, not vertex by vertex from the file; a vertex's box is its point.
+
+        :rtype: mupif.octree.Octree
+        """
+        if self._vertexOctree: return self._vertexOctree
+        self._ensureData()
+        verts=np.array(self._h5grp[self.GRP_VERTS])
+        self._vertexOctree=self._emptyOctree(verts)
+        self._vertexOctree.insertArrays(np.arange(len(verts)),verts,verts)
+        return self._vertexOctree
+
     def getCellLocalizer(self):
         """
         The cell localizer (an :class:`~mupif.octree.Octree` of cell indices), built on first use. The cells' boxes
@@ -132,13 +160,9 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         :rtype: mupif.octree.Octree
         """
         if self._cellOctree: return self._cellOctree
-        bb=self.getGlobalBBox()
-        # move all this to the octree ctor?
-        minc, maxc = bb.coords_ll, bb.coords_ur
-        size = max(y-x for x, y in zip(minc, maxc))
-        mask = [(y-x) > 0.0 for x, y in zip(minc, maxc)]
-        self._cellOctree = octree.Octree(minc, size, tuple(mask))
+        self._ensureData()
         verts=np.array(self._h5grp[self.GRP_VERTS])
+        self._cellOctree=self._emptyOctree(verts)
         chunkSize=10000
         offGrp=self._h5grp[self.GRP_CELL_OFFSETS]
         connGrp=self._h5grp[self.GRP_CELL_CONN]
