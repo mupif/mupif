@@ -292,7 +292,6 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         fieldXmls=[]
         for field in fields:
             if id(field.mesh)!=id(self): raise ValueError('Field does not have this underlying mesh.')
-            name=field.getFieldIDName()
             xdmfH5path=os.path.relpath(os.path.abspath(field.quantity.dataset.file.filename),os.path.dirname(os.path.abspath(xdmf)))
             center={FieldType.FT_vertexBased:'Node',FieldType.FT_cellBased:'Cell'}[field.fieldType]
             attType={ValueType.Scalar:'Scalar',ValueType.Vector:'Vector',ValueType.Tensor:'Tensor'}[field.valueType]

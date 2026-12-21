@@ -629,7 +629,7 @@ def _connectApp(ns, name, connectionTestTimeOut=10.):
         uri = ns.lookup(name)
         log.debug(f"Application {name}, found URI {uri} on {getNSConnectionInfo(ns,name)} from a nameServer {ns._pyroUri}")
         app2 = Pyro5.api.Proxy(uri)
-    except Exception as e:
+    except Exception:
         log.error(f"Cannot find registered server {name} on {ns}")
         raise
 
@@ -645,11 +645,11 @@ def _connectApp(ns, name, connectionTestTimeOut=10.):
         sig = app2.getApplicationSignature()
         app2._pyroTimeout = None
         log.debug("Connected to " + sig + " with the application " + name)
-    except Pyro5.core.errors.CommunicationError as e:
+    except Pyro5.core.errors.CommunicationError:
         log.exception("Communication error (network config?).")
         print("|".join(Pyro5.errors.get_pyro_traceback()))
         raise
-    except Exception as e:
+    except Exception:
         log.exception(f"Cannot connect to application {name}. Is the server running?")
         raise
 

@@ -586,19 +586,15 @@ class Field(FieldBase,HeavyConvertible):
 
         indX = 0
         indY = 0
-        elev = 0
         if plane == 'xy':
             indX = 0
             indY = 1
-            elev = 2
         elif plane == 'xz':
             indX = 0
             indY = 2
-            elev = 1
         elif plane == 'yz':
             indX = 1
             indY = 2
-            elev = 0
         
         # find eligible vertex points and values
         vx = []
@@ -628,13 +624,6 @@ class Field(FieldBase,HeavyConvertible):
 
         # v = np.array(vertexPoints)
         # vertexValueArr = np.array(vertexValue)
-        
-        xMin = min(vx)
-        xMax = max(vx)
-        yMin = min(vy)
-        yMax = max(vy)
-        
-        # print(xMin, xMax, yMin, yMax)
         
         # Create the Triangulation; no triangles so Delaunay triangulation created.
         triang = matplotlib.tri.Triangulation(vx, vy)
@@ -948,8 +937,6 @@ class Field(FieldBase,HeavyConvertible):
             assert f.getFieldType() in (FieldType.FT_vertexBased, FieldType.FT_cellBased)
             ptData = (f.getFieldType() == FieldType.FT_vertexBased)
             rows = (msh.getNumberOfVertices() if ptData else msh.getNumberOfCells())
-            cols = f.getRecordSize()
-            # sys.stderr.write(f'each record has {cols} components\n')
             # dta=np.ndarray((rows,cols),dtype='float32')
             dta = np.array([f.getRecord(row) for row in range(rows)])
             (point_data if ptData else cell_data)[f.getFieldIDName()] = (dta if ptData else dta.T)
@@ -976,12 +963,12 @@ class Field(FieldBase,HeavyConvertible):
                 data_id = None
                 try:
                     data_id = DataID[fname]
-                except:
+                except KeyError:
                     pass
                 if data_id is None:
                     try:
                         data_id = DataID['FID_'+fname]
-                    except:
+                    except KeyError:
                         pass
 
                 ret.append(Field(

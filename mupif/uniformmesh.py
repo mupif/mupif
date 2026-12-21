@@ -95,7 +95,7 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
         else:
             for i in range(ijk0[0],ijk1[0]):
                 for j in range(ijk0[1],ijk1[1]):
-                    ret.append(I:=self.ijk2i((i,j),shrink=1))
+                    ret.append(self.ijk2i((i,j),shrink=1))
         #print(f'{self.origin=} {self.spacing=} {self.dims=} {xyz0=} {xyz1=} {ijk0=} {ijk1=} {ret=}')
         return ret
     def i2ijk(self,i,shrink=0):
@@ -168,7 +168,6 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
             for s in subs: ret.append(s)
             return ret
         do3d=(self.is3d() or as3d)
-        base=f'{xdmfH5path}:{self.h5group}'
         def arr2str(arr,extra):
             if len(arr)==2 and as3d: arr=np.hstack((arr,[extra]))
             return np.array2string(arr[::-1],separator=' ')[1:-1].strip()

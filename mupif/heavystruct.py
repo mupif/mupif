@@ -371,7 +371,7 @@ def _mupif_from_hdf5_group(*,grp:h5py.Group,index:int,storedType:str):
 
 
 def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', namingConvention='get-set'):
-    __doc0__ = '''
+    '''
     Transform dictionary-structured data schema into context access types.
     The access types are created using the "type" builtin and only stored
     in closures of the functions returning them. The top-level context is
@@ -741,7 +741,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                     ret=T(other=self)
                     return _registeredWithDaemon(self,ret)
                 addAccessors(meth,key,nestedGetter)
-        except BaseException as e:
+        except BaseException:
             log.error(f'Error cooking {schemaName}, key {key}:')
             raise
     def _registeredWithDaemon(context,obj):

@@ -63,7 +63,7 @@ def _query_job_log(remoteLogUri: str|None, logLines: int, timeout: float) -> Lis
         return [fmt.format(pyrolog.recordFromDict(d)) for d in ll]
     except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError):
         return [f'<TIMEOUT getting remote log from {remoteLogUri}>']
-    except:
+    except Exception:
         log.exception("Error getting remote log (non-fatal)")
         return [f'<ERROR getting remote log from {remoteLogUri}>']
 
@@ -79,7 +79,7 @@ def _query_modelserver(name,uri,metadata,logLines,timeout) -> ModelserverInfo:
         signature = msrv.getApplicationSignature()
         try:
             msi=ModelserverInfo(ns=ns,numJobs=ModelserverInfo.NumJobs(max=(se:=msrv.getStatusExtended()).maxJobs,curr=len(se.currJobs),total=se.totalJobs),jobs=se.currJobs,status=True,signature=signature)
-        except AttributeError as e:
+        except AttributeError:
             log.exception('Error querying modelserver?:')
             msi=ModelserverInfo(ns=ns,numJobs=ModelserverInfo.NumJobs(max=-1,curr=len(jobs:=msrv.getStatus()),total=-1),jobs=jobs,status=False,signature=signature)
     except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError) as e:
@@ -279,7 +279,7 @@ def _query_scheduler(name,uri,metadata,timeout) -> SchedulerInfo:
             ret.running[wut[0]]=SchedulerInfo.LogTail(tail=tail)
     except (Pyro5.errors.TimeoutError,Pyro5.errors.CommunicationError):
         pass
-    except:
+    except Exception:
         log.exception('Unable to get running executions from scheduler.')
     return ret
 

@@ -158,7 +158,7 @@ class SingleFileTemporalField(TemporalField,HeavyDataBase):
             HeavyUnstructuredMesh.fromMeshioMesh_static(self._h5obj.create_group(mLoc),field.getMesh().toMeshioMesh())
         mg=self._h5obj[mLoc]
         fg=self._h5obj.create_group(fLoc)
-        loc=field.toHdf5Group(fg,meshLink=h5py.SoftLink(mg.name))
+        field.toHdf5Group(fg,meshLink=h5py.SoftLink(mg.name))
         return {'field':fLoc,'mesh':mLoc}
 
     # this is not useful over Pyro (the Proxy defines its own context manager) but handy for local testing

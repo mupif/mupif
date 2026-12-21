@@ -747,7 +747,7 @@ class ModelServer (modelserverbase.ModelServerBase):
         for key in self.activeJobs.copy():
             try:
                 self.terminateJob(key)
-            except Exception as e:
+            except Exception:
                 log.debug("Can not terminate job %s" % key)
 
     def terminate(self, force=False):
@@ -775,7 +775,7 @@ class ModelServer (modelserverbase.ModelServerBase):
             # may have taken over the name meanwhile (see pyroutil.removeOwnRegistration)
             pyroutil.removeOwnRegistration(self.ns, nsName, self.pyroURI)
             log.debug("Removing job manager %s from a nameServer %s" % (nsName, self.ns))
-        except Exception as e:
+        except Exception:
             log.exception(f"Can not remove job manager {nsName} from nameserver {self.ns}")
         if self.pyroDaemon:
             try:

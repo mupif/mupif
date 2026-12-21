@@ -295,7 +295,7 @@ class Model(data.Process,extra='allow'):
                 log.debug("Removing application %s from a nameServer %s" % (appName, nameServer))
                 nameServer._pyroClaimOwnership()
                 nameServer.remove(appName)
-            except Exception as e:
+            except Exception:
                 # log.warning("Cannot remove application %s from nameServer %s" % (appName, nameServer))
                 log.exception(f"Cannot remove {appName} from {nameServer}?")
                 # print("".join(Pyro5.errors.get_pyro_traceback()))
