@@ -41,7 +41,6 @@ def main():
         sys.exit(2)
     
     jobmanname = None
-    tunnel = False
     debug = False
     
     for o, a in opts:

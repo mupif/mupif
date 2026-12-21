@@ -200,7 +200,6 @@ class OOFEM(mp.Model):
 
         if abs(current_step.giveTargetTime() - time.inUnitsOf('s').getValue()) < 1.e-6:
             values = []
-            ne = self.oofem_mesh.giveNumberOfElements()
             nd = self.oofem_mesh.giveNumberOfDofManagers()
             vmt = oofempy.ValueModeType.VM_Total
             f = self.oofem_pb.giveField(self.getOOFEMFieldName(objectTypeID), current_step)

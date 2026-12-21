@@ -108,7 +108,7 @@ def main():
         if tunnel:
             tunnelApp = pyroutil.SshTunnel(
                 remoteHost=hostname, userName=username, localPort=6001, remotePort=jobPort, sshClient='ssh')
-        app = pyroutil.connectApp(ns, jobID, hkey)
+        pyroutil.connectApp(ns, jobID, hkey)
         
         jobMan.terminateJob(jobID)
         if tunnelJobMan:

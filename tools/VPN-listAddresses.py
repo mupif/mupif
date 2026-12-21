@@ -26,7 +26,7 @@ for i in netifaces.interfaces():
         if VPNContains in ip:
             # print(ip)
             tun.append(ip)
-    except:
+    except Exception:
         pass
     
 print('%d IP addresses found. List of VPN addresses containing %s:' % (count, VPNContains))
