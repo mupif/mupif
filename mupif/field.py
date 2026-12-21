@@ -475,28 +475,30 @@ class Field(FieldBase,HeavyConvertible):
         """
         Merges the receiver with given field together. Both fields should be on different parts of the domain (can also overlap), but should refer to same underlying discretization, otherwise unpredictable results can occur.
 
+        The meshes are merged by :meth:`mupif.mesh.UnstructuredMesh.merge` (by labels, or concatenated if they have
+        none); where both fields have a value for the same vertex or cell, the value of *field* is kept.
+
         :param Field field: given field to merge with.
         """
-        # first merge meshes
-        mesh = copy.deepcopy(self.mesh)
-        mesh.merge(field.mesh)
-        log.debug(mesh)
-        # merge the field values
         # some type checking first
         if self.fieldType != field.fieldType:
             raise TypeError("Field::merge: fieldType of receiver and parameter is different")
         if self.unit != field.unit:
             raise ValueError('fields have different units (merge is currently not unit-aware; this limitation will be remove with astropy.units)')
+        # first merge meshes
+        mesh = copy.deepcopy(self.mesh)
+        vertexMap, cellMap = mesh.merge(field.mesh)
+        log.debug(mesh)
+        # merge the field values: the receiver's vertices and cells keep their indices
         if self.fieldType == FieldType.FT_vertexBased:
-            vv = np.zeros_like(self.value, shape=(mesh.getNumberOfVertices(), self.getRecordSize()))
-            for f in self, field:
-                for v in range(f.mesh.getNumberOfVertices()):
-                    vv[mesh.vertexLabel2Number(f.mesh.getVertex(v).label)] = f.getRecord(v)
+            n, otherMap = mesh.getNumberOfVertices(), vertexMap
         else:
-            vv = np.zeros_like(self.value, shape=(mesh.getNumberOfCells(), self.getRecordSize()))
-            for f in self, field:
-                for v in range(f.mesh.getNumberOfCells()):
-                    vv[mesh.cellLabel2Number(f.mesh.getCell(v).label)] = f.getRecord(v)
+            n, otherMap = mesh.getNumberOfCells(), cellMap
+        vv = np.zeros_like(self.value, shape=(n, self.getRecordSize()))
+        for i in range(len(self.value)):
+            vv[i] = self.getRecord(i)
+        for i, j in enumerate(otherMap):
+            vv[j] = field.getRecord(i)
 
         self.mesh = mesh
         self.quantity = Quantity(value=vv, unit=self.quantity.unit)

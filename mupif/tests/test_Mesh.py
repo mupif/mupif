@@ -143,6 +143,33 @@ class Mesh_TestCase(unittest.TestCase):
         self.assertEqual(self.mesh3.getCell(2).getVertices()[0].label, 16)
         self.assertEqual(self.mesh3.getCell(2).getVertices()[1].label, 5)
 
+    def test_merge_unlabeled(self):
+        # meshes without labels (as loaded from files) are concatenated
+        def tri(x0):
+            m=mesh.UnstructuredMesh()
+            m.setup([mkVertex(i,None,(x0+c[0],c[1],0.)) for i,c in enumerate([(0.,0.),(1.,0.),(0.,1.)])],[cell.Triangle_2d_lin(mesh=m,number=0,vertices=(0,1,2))])
+            return m
+        a,b=tri(0.),tri(5.)
+        vmap,cmap=a.merge(b)
+        self.assertEqual((vmap,cmap),([3,4,5],[1]))
+        self.assertEqual(a.getNumberOfVertices(),6)
+        self.assertEqual(a.getNumberOfCells(),2)
+        self.assertEqual(a.getCell(1).vertices,(3,4,5))
+        self.assertEqual([v.number for v in a.vertices()],list(range(6)))
+        assert_array_equal(a.getVertex(4).coords,(6.,0.,0.))
+        # the localizer finds the new cell
+        self.assertEqual(a.getCellLocalizer().getItemsInBBox(mp.BBox((5.2,.2,0.),(5.2,.2,0.))),{1})
+
+    def test_merge_labels_checked(self):
+        unlabeled=mesh.UnstructuredMesh()
+        unlabeled.setup([mkVertex(0,None,(9.,9.,2.))],[])
+        with self.assertRaisesRegex(ValueError,'1 of 5 vertex labels missing'):
+            self.mesh2.merge(unlabeled)
+        dup=mesh.UnstructuredMesh()
+        dup.setup([mkVertex(0,7,(9.,9.,2.)),mkVertex(1,7,(8.,9.,2.))],[])
+        with self.assertRaisesRegex(ValueError,'duplicate vertex labels in the merged mesh: \\[7\\]'):
+            self.mesh2.merge(dup)
+
     @unittest.skipIf(vtk is None,'vtk not importable')
     def test_asVtkUnstructuredGrid(self):
         # @todo: not working with mesh1 because points have only two coordinates

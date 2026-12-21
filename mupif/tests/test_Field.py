@@ -199,6 +199,23 @@ class Field_TestCase(unittest.TestCase):
         self.assertEqual(self.f5.getMesh().getCell(2).getVertices()[1].label, 2)
         self.assertEqual(self.f5.getMesh().getCell(2).getVertices()[2].label, 3)
 
+    def test_merge_unlabeled(self):
+        # fields on meshes without labels: the values are concatenated as the meshes are
+        def tri(x0, vals, ft):
+            m = mesh.UnstructuredMesh()
+            m.setup([mkVertex(i, None, (x0+c[0], c[1], 0.)) for i, c in enumerate([(0., 0.), (1., 0.), (0., 1.)])],
+                    [cell.Triangle_2d_lin(mesh=m, number=0, vertices=(0, 1, 2))])
+            return field.Field(mesh=m, fieldID=DataID.FID_Displacement, valueType=ValueType.Scalar, time=0*mupif.Q.s,
+                               quantity=[(v,) for v in vals]*mupif.U.m, fieldType=ft)
+        a, b = tri(0., [1., 2., 3.], FieldType.FT_vertexBased), tri(5., [4., 5., 6.], FieldType.FT_vertexBased)
+        a.merge(b)
+        self.assertEqual(list(a.value[:, 0]), [1., 2., 3., 4., 5., 6.])
+        np.testing.assert_allclose(a.evaluate((5.25, .25, 0.)).value, [4.75])
+        a, b = tri(0., [7.], FieldType.FT_cellBased), tri(5., [8.], FieldType.FT_cellBased)
+        a.merge(b)
+        self.assertEqual(list(a.value[:, 0]), [7., 8.])
+        np.testing.assert_allclose(a.evaluate((5.25, .25, 0.)).value, [8.])
+
     def _compareFields(self, orig, loaded, units=True):
         self.assertEqual(orig.getRecordSize(), loaded.getRecordSize())
         self.assertEqual(orig.getValueType(), loaded.getValueType())

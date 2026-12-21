@@ -591,70 +591,80 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
             self.__buildCellLabelMap__()
         return self._cellDict[label]
 
+    @staticmethod
+    def _mergeMode(what, own, other):
+        """
+        How :meth:`merge` matches entities (vertices or cells) of two meshes: by label if every entity of both meshes
+        has one, by concatenation if none has one.
+
+        :param str what: 'vertex' or 'cell', for messages
+        :param list own: labels of the receiver's entities
+        :param list other: labels of the other mesh's entities
+        :return: True to match by label, False to concatenate
+        :raises ValueError: some entities have labels and others do not, or a label repeats within a mesh
+        """
+        missing = sum(1 for l in own+other if l is None)
+        if missing == len(own)+len(other):
+            return False
+        if missing:
+            raise ValueError(f'Mesh.merge: {missing} of {len(own)+len(other)} {what} labels missing (merging needs a label on every {what}, or on none).')
+        for labels, which in (own, 'receiver'), (other, 'merged mesh'):
+            if len(set(labels)) != len(labels):
+                dup = sorted({l for l in labels if labels.count(l) > 1})[:5]
+                raise ValueError(f'Mesh.merge: duplicate {what} labels in the {which}: {dup}.')
+        return True
+
     @pydantic.validate_call
     def merge(self, mesh: Mesh):
         """
-        Merges receiver with a given mesh. This is based on merging mesh entities (vertices, cells) based on their
-        labels, as they refer to global IDs of each entity, that should be unique.
+        Merges receiver with a given mesh, appending the vertices and cells of *mesh*.
 
-        The procedure used here is based on creating a dictionary for every componenet from both meshes, where the key
-        is component label so that the entities with the same ID could be easily identified.
+        Vertices are matched by their labels, which refer to global IDs and must be unique: a vertex of *mesh*
+        whose label the receiver has already is not added, and cells refer to the receiver's vertex instead. Cells
+        are matched by label likewise. Meshes without labels (as loaded from files) are concatenated: all their
+        vertices and cells are added. Vertices and cells are decided separately.
 
         :param Mesh mesh: Source mesh for merging
+        :return: for each vertex of *mesh*, its index in the merged receiver; the same for each cell
+        :rtype: (list of int, list of int)
+        :raises ValueError: some entities have labels and others not, or a label repeats within a mesh
         """
-        # build vertex2local reciver map first
-        if not self._vertexDict:
+        otherVertices, otherCells = list(mesh.vertices()), list(mesh.cells())
+        byLabel = self._mergeMode('vertex', [v.label for v in self.vertexList], [v.label for v in otherVertices])
+        if byLabel:
             self.__buildVertexLabelMap__()
-        #
-        # merge vertexLists
-        #
-        if debug:
-            print("UnstructuredMesh::merge: merged vertices with label:")
-        for v in mesh.vertices():
-            if v.label in self._vertexDict:
-                if debug:
-                    print(v.label)
-            else:
-                indx = len(self.vertexList)
-                self.vertexList[indx:] = [copy.deepcopy(v)]
-                self._vertexDict[v.label] = indx
-
-        # renumber _vertexDict verices 
-        n = 0
-        # self.vertexList=[dataclasses.replace(v,number=i) for i,v in enumerate(self.vertexList)]
-        for v in self.vertexList:
-            v.number = n
-            n += 1
-        #
-        # now merge cell lists
-        #
-
-        if not self._cellDict:
+        vertexMap = []
+        for v in otherVertices:
+            if byLabel and v.label in self._vertexDict:
+                vertexMap.append(self._vertexDict[v.label])
+                continue
+            indx = len(self.vertexList)
+            vcopy = copy.deepcopy(v)
+            vcopy.number = indx
+            self.vertexList.append(vcopy)
+            vertexMap.append(indx)
+        byLabel = self._mergeMode('cell', [c.label for c in self.cellList], [c.label for c in otherCells])
+        if byLabel:
             self.__buildCellLabelMap__()
-
-        if debug:
-            print("UnstructuredMesh::merge: merged cells with label:")
-        for c in mesh.cells():
-            if c.label in self._cellDict:
-                if debug:
-                    print(c.label)
-            else:
-                # update c vertex list according to new numbering
-                updatedVertices = []
-                for v in c.getVertices():
-                    updatedVertices.append(self._vertexDict[v.label])
-                if 1:
-                    ccopy = c.copy()
-                    ccopy.vertices = tuple(updatedVertices)
-                    ccopy.mesh = self
-                else: ccopy=dataclasses.replace(c,vertices=tuple(updatedVertices),mesh=self)
-                indx = len(self.cellList)
-                self.cellList[indx:] = [ccopy]
-                self._cellDict[ccopy.label] = indx
-        print()
+        cellMap = []
+        for c in otherCells:
+            if byLabel and c.label in self._cellDict:
+                cellMap.append(self._cellDict[c.label])
+                continue
+            # the cell's vertices as indices in *mesh*, then in the receiver
+            ii = c.vertices if all(isinstance(v, (int, np.integer)) for v in c.vertices) else [v.number for v in c.vertices]
+            indx = len(self.cellList)
+            ccopy = c.copy()
+            ccopy.vertices = tuple(vertexMap[i] for i in ii)
+            ccopy.mesh = self
+            ccopy.number = indx
+            self.cellList.append(ccopy)
+            cellMap.append(indx)
         # last step: invalidate receiver
-        self._vertexOctree = None
-        self._cellOctree = None
+        self._setDirty()
+        self._vertexDict = None
+        self._cellDict = None
+        return vertexMap, cellMap
 
     def getVTKRepresentation(self):
         """
