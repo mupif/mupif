@@ -58,9 +58,12 @@ searched (e.g. all model servers of a model). Model servers, execution servers, 
 the models of running workflows are registered there.
 
 Every MuPIF installation finds the nameserver of its platform as described in
-:numref:`sect-connect-infrastructure` (``MUPIF_NS``). A nameserver is started with the ``pyro5-ns``
-command of Pyro5 (``pyro5-ns --host <address> --port <port>``); the examples start one of their own
-(``examples/runex.py``, ``examples/runns.py``, or :obj:`mupif.pyroutil.runNameserverBg` in Python).
+:numref:`sect-connect-infrastructure` (``MUPIF_NS``). A nameserver is started with
+``mupif-cli ns serve --host <address> --port <port> [--storage sql:<file>]``, which uses the TLS
+configuration of MuPIF (:numref:`sect-pyro-tls`), or with the ``pyro5-ns`` command of Pyro5 (without
+TLS); ``<address>`` is the host's VPN address, not ``0.0.0.0`` (which would also expose it outside the
+VPN). The examples start one of their own (``examples/runex.py``, ``examples/runns.py``, or
+:obj:`mupif.pyroutil.runNameserverBg` in Python).
 In code, :obj:`mupif.pyroutil.connectNameserver` returns a proxy of the nameserver:
 
 .. code-block:: python
@@ -102,8 +105,9 @@ Files are transferred by :obj:`~mupif.PyroFile`, in chunks.
 Data received from other processes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Pyro has no authentication of its own: any process which can reach a daemon can call it, and the
-arguments of a call are deserialized before the method is even looked up. Deserializing data from
+Without TLS (:numref:`sect-pyro-tls`), any process which can reach a daemon can call it, and with
+TLS any holder of a certificate of the platform; the arguments of a call are deserialized before the
+method is even looked up. Deserializing data from
 another process therefore never runs code chosen by the sender:
 
 -  Objects travel as dictionaries of their attributes, with the name of their class in
@@ -452,3 +456,63 @@ services should listen only on the VPN, whose peers are authenticated by their k
 between them is encrypted. Model servers and execution servers run models under the account they
 run as; run them under dedicated accounts. The REST API of MuPIF DB has accounts of its own
 (:numref:`sect-mupifdb`). The ssh tunnels used by older versions of MuPIF are no longer supported.
+
+The VPN admits computers, not people or processes: every user and every process of a computer in
+the VPN (a shared login node of a cluster, a workstation of a partner) can reach the nameserver, and
+could register a model of its own under the name of a real one -- workflows would then send their
+inputs to it and take its results -- or remove the entries of others. **Pyro TLS** closes this for
+peers without a certificate of the platform, and is recommended for production platforms.
+
+.. _sect-pyro-tls:
+
+Pyro TLS
+~~~~~~~~~
+
+With TLS, every Pyro connection of the platform (to the nameserver, model and execution servers,
+models, files, log servers) is encrypted, and both sides present a certificate issued by the
+platform's own certificate authority (CA): a process without such a certificate cannot connect at
+all, and a workflow does not talk to a server whose certificate is not of the CA. It is off by
+default; all processes of a platform must use it, or none (a process without TLS cannot talk to one
+with it).
+
+#. **The CA**, once, on a computer of the administrator (not on a node)::
+
+      mupif-cli tls ca /secure/mupif-ca            # ca.crt, ca.key
+
+   ``ca.key`` issues certificates: keep it there.
+
+#. **A certificate per node** (a computer running MuPIF processes), naming the addresses its
+   daemons are reached at: Pyro URIs carry the IP address from which the node reaches the
+   nameserver, i.e. its VPN address::
+
+      mupif-cli tls issue /secure/mupif-ca node1 --host 10.0.0.5       # node1.crt, node1.key
+      mupif-cli tls show /secure/mupif-ca/node1.crt
+
+   Copy ``ca.crt``, ``node1.crt`` and ``node1.key`` to the node (the key readable by the account
+   running MuPIF only). Certificates are valid for 825 days by default (``--days``); there is no
+   revocation list: a certificate stays valid until it expires, so issue short-lived ones to people
+   or computers which may leave, and replace the CA (all certificates) if a key is lost.
+
+#. **On every node**, for every MuPIF process (nameserver, servers, workflows, the scheduler and
+   the API of MuPIF DB, the monitor)::
+
+      export MUPIF_SSL_CERT=/etc/mupif/node1.crt
+      export MUPIF_SSL_KEY=/etc/mupif/node1.key
+      export MUPIF_SSL_CA=/etc/mupif/ca.crt
+
+   and the nameserver is run by ``mupif-cli ns serve``. The settings are read when ``mupif`` is
+   imported (:func:`mupif.pyroutil.configureTLS` does the same in code, before the first
+   connection); a missing or unusable file is an error, never a silent fallback to plain
+   connections. Jobs of model and execution servers get the configuration of their server
+   (containers: the files are bound read-only).
+
+``MUPIF_SSL_CHECK_HOSTNAME=0`` makes clients accept a server certificate of the CA whatever address
+it names, for nodes whose address is not known when the certificate is issued (compute nodes of a
+cluster); any certificate of the CA can then serve any address.
+
+What TLS does not do: a holder of a certificate of the platform is trusted as before, and may still
+register any name in the nameserver. Give certificates only to partners who run services of the
+platform, keep the VPN (TLS does not hide which ports are open), and let the nameserver listen on the
+VPN address only. Pyro's own settings (``PYRO_SSL*``, used by ``pyro5-ns``) are not recommended:
+they also trust the public CAs of the system, so a peer with any publicly issued certificate is
+accepted.

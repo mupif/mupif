@@ -180,6 +180,9 @@ The file contains just the ``host:port`` string on its first line. For example::
    export MUPIF_NS=172.22.2.1:10000
    python -m mupif servers          # lists the model servers of the platform
 
+If the platform uses Pyro TLS (:numref:`sect-pyro-tls`), its administrators issue a certificate for
+your computer; set ``MUPIF_SSL_CERT``, ``MUPIF_SSL_KEY`` and ``MUPIF_SSL_CA`` as described there.
+
 Logging
 ~~~~~~~~
 

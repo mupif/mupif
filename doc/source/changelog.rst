@@ -7,6 +7,16 @@ this manual.
 MuPIF 3 (2023 -- 2026)
 ------------------------
 
+Pyro TLS (12/2026)
+   Optional TLS for all Pyro connections, with certificates on both sides issued by the platform's
+   own CA (:ref:`sect-pyro-tls`): ``MUPIF_SSL_CERT``, ``MUPIF_SSL_KEY``, ``MUPIF_SSL_CA``
+   (``MUPIF_SSL_CHECK_HOSTNAME=0`` for nodes of unknown address); off by default. Only the
+   platform's CA is trusted (Pyro's own ``PYRO_SSL*`` settings also trust the public CAs). Jobs use
+   the configuration of their server. ``mupif-cli tls ca|issue|show`` makes the CA and the
+   certificates (:mod:`mupif.tlscerts`); ``mupif-cli ns serve`` runs a nameserver with the MuPIF
+   configuration (``pyro5-ns`` knows only ``PYRO_SSL*``). ``mupif-cli ns <subcommand>`` no longer
+   lists the nameserver first.
+
 Model packages: launch integrity and the cache (12/2026)
    Execution servers launch a package by the manifest of its verified archive: a registry record
    differing from it (image, entry point, required host capabilities) is refused. Archives with

@@ -57,6 +57,12 @@ mupif.pyroutil
 .. automodule:: mupif.pyroutil
    :members:
 
+mupif.tlscerts
+~~~~~~~~~~~~~~~
+
+.. automodule:: mupif.tlscerts
+   :members:
+
 mupif.modelplacement
 ~~~~~~~~~~~~~~~~~~~~~
 
