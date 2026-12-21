@@ -195,12 +195,34 @@ class FieldBase(mupifquantity.MupifQuantity):
 
 @Pyro5.api.expose
 class AnalyticalField(FieldBase):
-    expr: str
-    dim: Annotated[int, pydantic.Field(ge=2, le=3)] = 3
+    """
+    Field given by an expression of the coordinates, evaluated by `numexpr <https://github.com/pydata/numexpr>`_
+    (an optional dependency, ``numexpr>=2.8.5``)::
 
-    def __init__(self, *, unit, **kw):
-        # quantity with null array; only the unit is relevant
-        super().__init__(quantity=np.array([])*Unit(unit), **kw)
+        f = AnalyticalField(expr='x+2*y', unit='K', dim=2, positionUnit='m', fieldID=..., valueType=...)
+        f.evaluate((1., 2.))              # 5 K
+        f.evaluate((100., 200.)*U.cm)     # 5 K
+
+    The expression uses ``x``, ``y`` (and ``z`` if :attr:`dim` is 3), each a coordinate of the positions, and
+    ``xy`` (or ``xyz``), the positions themselves.
+    """
+    #: numexpr expression of the coordinates
+    expr: str
+    #: number of coordinates (2 or 3)
+    dim: Annotated[int, pydantic.Field(ge=2, le=3)] = 3
+    #: unit of the coordinates in :attr:`expr`: positions given as quantities are converted to it; None if they
+    #: have no unit (positions with a unit are refused then)
+    positionUnit: typing.Optional[typing.Union[str, Unit]] = None
+
+    def __init__(self, *, unit=None, **kw):
+        """
+        :param unit: unit of the field's values; not given when rebuilt from :meth:`to_dict`, which gives the
+            quantity instead
+        """
+        if unit is not None:
+            # quantity with null array; only the unit is relevant
+            kw['quantity'] = np.array([])*Unit(unit)
+        super().__init__(**kw)
 
     @pydantic.validate_call
     def evaluate(
@@ -210,12 +232,25 @@ class AnalyticalField(FieldBase):
                 Quantity
             ],
             eps: float = 0.0):
+        """
+        Evaluate the expression at one position or several (one per row).
+
+        :param positions: position(s), as numbers or as a quantity (see :attr:`positionUnit`)
+        :param float eps: not used (as in :meth:`Field.evaluate`)
+        :return: value(s), in the field's unit
+        :rtype: astropy.units.Quantity
+        :raises RuntimeError: *positions* have a unit and :attr:`positionUnit` is None
+        :raises ImportError: numexpr is not installed
+        """
         if isinstance(positions, Quantity):
-            if self.mesh.unit is not None:
-                positions = positions.to(self.mesh.unit).value
+            if self.positionUnit is not None:
+                positions = positions.to(Unit(self.positionUnit)).value
             else:
-                raise RuntimeError(f'position has unit "{positions.unit}", but mesh has no unit defined.')
-        import numexpr as ne
+                raise RuntimeError(f'position has unit "{positions.unit}", but the field has no positionUnit.')
+        try:
+            import numexpr as ne
+        except ImportError as e:
+            raise ImportError('AnalyticalField needs numexpr (pip install "numexpr>=2.8.5").') from e
         loc = dict(x=positions[..., 0], y=positions[..., 1])
         if self.dim == 2:
             loc['xy'] = positions

@@ -25,6 +25,32 @@ except ImportError:
     meshio = None
 
 
+try:
+    import numexpr
+except ImportError:
+    numexpr = None
+
+
+@unittest.skipIf(numexpr is None, 'numexpr not importable')
+class AnalyticalField_TestCase(unittest.TestCase):
+    def setUp(self):
+        self.f = field.AnalyticalField(expr='x+2*y', unit='K', dim=2, positionUnit='m', fieldID=DataID.FID_Temperature, valueType=ValueType.Scalar)
+
+    def test_evaluate(self):
+        self.assertEqual(self.f.evaluate((1., 2.)), 5*mupif.U.K)
+        np.testing.assert_array_equal(self.f.evaluate(np.array([(1., 2.), (3., 4.)])).value, [5., 11.])
+        # positions with a unit (the field used to look for the unit of a mesh it does not have)
+        self.assertEqual(self.f.evaluate((100., 200.)*mupif.U.cm), 5*mupif.U.K)
+        g = field.AnalyticalField(expr='x*y*z', unit='K', fieldID=DataID.FID_Temperature, valueType=ValueType.Scalar)
+        self.assertEqual(g.evaluate((1., 2., 3.)), 6*mupif.U.K)
+        with self.assertRaisesRegex(RuntimeError, 'no positionUnit'):
+            g.evaluate((1., 2., 3.)*mupif.U.m)
+
+    def test_serialize(self):
+        g = mupif.BareData.from_dict(self.f.to_dict())
+        self.assertEqual(g.evaluate((1., 2.)*mupif.U.m), 5*mupif.U.K)
+
+
 class Field_TestCase(unittest.TestCase):
     def setUp(self):
 
