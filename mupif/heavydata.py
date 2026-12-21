@@ -261,7 +261,7 @@ class HeavyDataBase(Data):
         if not self._h5obj:
             self.openStorage()
         if h5loc in self._h5obj:
-            raise RuntimeError(f'Dataset {h5loc} already exists (shape {"×".join(self._h5obj[h5loc].shape)}).')
+            raise RuntimeError(f'Dataset {h5loc} already exists (shape {"×".join(map(str, self._h5obj[h5loc].shape))}).')
         if 'dtype' not in kw and 'data' not in kw:
             kw['dtype'] = 'f8'
         return self._h5obj.create_dataset(h5loc, shape=shape, **kw)
@@ -442,7 +442,7 @@ class Hdf5OwningRefQuantity(Hdf5RefQuantity, HeavyDataBase):
 
     def allocateDataset(self, *, shape, unit, **kw):
         if self.dataset:
-            raise RuntimeError(f'dataset is already assigned (shape {"×".join(self.dataset.shape)})')
+            raise RuntimeError(f'dataset is already assigned (shape {"×".join(map(str, self.dataset.shape))})')
         self.dataset = HeavyDataBase.allocateDataset(self, h5loc=self.h5loc, shape=shape, **kw)
         self.dataset.attrs['unit'] = str(unit)
 

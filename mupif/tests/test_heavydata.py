@@ -264,6 +264,15 @@ class Hdf5Quantity_TestCase(unittest.TestCase):
         hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
         hq.allocateDataset(shape=(3,),unit='m')
         self.assertEqual(hq.dataset.dtype,np.float64)
+    def test_22b_allocateTwice(self):
+        # the message joined the integer shape with "×".join (TypeError instead of the message)
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,2),unit='m')
+        with self.assertRaisesRegex(RuntimeError,'already assigned \\(shape 3×2\\)'):
+            hq.allocateDataset(shape=(3,2),unit='m')
+        with self.assertRaisesRegex(RuntimeError,'already exists \\(shape 3×2\\)'):
+            mp.heavydata.HeavyDataBase.allocateDataset(hq,h5loc='/q',shape=(1,))
+        hq.closeData()
     def test_23_toQuantity(self):
         self.hq.openData(mode='readonly')
         q=self.hq.toQuantity()
