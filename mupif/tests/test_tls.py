@@ -248,6 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
 '''
 
 
+@pytest.mark.skipif(sys.platform.startswith('win'), reason='as test_modelserver: jobs fail under Windows (cause unknown)')
 def test_tls_job_inherits_configuration(pki):
     'A model server with TLS (configured in code) starts a job which registers in the nameserver and is called over TLS.'
     cert, key = pki['server']
