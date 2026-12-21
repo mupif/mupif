@@ -70,6 +70,15 @@ class PyroFile_TestCase(unittest.TestCase):
         f=open(cls.A,'wb')
         f.write(cls.Adata)
         f.close()
+    @classmethod
+    def tearDownClass(cls):
+        # the tests leave PyroFiles registered in the shared daemon, with their files open: close them, then remove
+        # the directory (Windows cannot remove an open file: the cleanup at exit failed with PermissionError)
+        import gc
+        for obj in list(cls.daemon.objectsById.values()):
+            if isinstance(obj,mp.PyroFile): obj.close()
+        gc.collect()
+        cls.tmpdir.cleanup()
     def test_pyroFile_local(self):
         'Fetch PyroFile content directly'
         C=self.__class__
