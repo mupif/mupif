@@ -85,3 +85,18 @@ class TestFieldHdf5(unittest.TestCase):
         test_values_f0(ff2[0])
         ff2[0].mesh.writeXDMF(fields=ff2)
 
+
+    def test_heavy_owns_file(self):
+        # a heavy field read by file name opens the file itself: the file opened by makeFromHdf5 is closed
+        import numpy as np
+        from mupif import mesh, cell, vertex
+        C=self.__class__
+        m=mesh.UnstructuredMesh()
+        m.setup([vertex.Vertex(number=i,label=i,coords=c) for i,c in enumerate([(0.,0.,0.),(1.,0.,0.),(0.,1.,0.)])],[cell.Triangle_2d_lin(mesh=m,number=0,vertices=(0,1,2))])
+        f=mp.Field(mesh=m,fieldID=mp.DataID.FID_Displacement,valueType=mp.ValueType.Scalar,time=0*mp.Q.s,quantity=[(1.,),(2.,),(3.,)]*mp.U.m,fieldType=mp.FieldType.FT_vertexBased)
+        f.toHdf5(fileName=C.tmp+'/heavy.h5')
+        g=mp.Field.makeFromHdf5(fileName=C.tmp+'/heavy.h5',heavy=True)[0]
+        self.assertIsInstance(g.quantity,mp.Hdf5OwningRefQuantity)
+        self.assertEqual([float(v) for v in g.value[:,0]],[1.,2.,3.])
+        self.assertAlmostEqual(g.evaluate((.25,.25,0.)).value[0],1.75)
+        g.quantity.closeData()

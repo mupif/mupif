@@ -847,14 +847,16 @@ class Field(FieldBase,HeavyConvertible):
         :param str fileName: HDF5 file
         :param str group: HDF5 group the data will be read from (IOError is raised if the group does not exist).
         :return: list of new :obj:`Field` instances
-        :param h5group:
-        :param indices:
+        :param h5group: an open HDF5 group to read from, instead of *fileName*
+        :param indices: indices of the fields to read (all fields if None)
+        :param bool heavy: the values stay in the file instead of being read (see :meth:`makeFromHdf5_groups`).
+            With *fileName*, each field opens the file itself (as with *h5own*), since the file opened here is
+            closed before returning; close the fields' data (``field.quantity.closeData()``) when done.
+        :param bool h5own: see :meth:`makeFromHdf5_groups`
         :param bool allowPickle: accept unit and time stored pickled, as in files written by mupif before 2.4;
             unpickling runs code chosen by whoever wrote the file, so only use it for trusted files (see
             :func:`hdf5ReadUnitTime`)
         :rtype: [Field,Field,...]
-
-        .. note:: This method has not been tested yet.
         """
         import h5py
         if fileName is not None:
@@ -862,6 +864,9 @@ class Field(FieldBase,HeavyConvertible):
                 raise ValueError('Only one of *fileName* and *h5group* may be given (not both).')
             hdf = h5py.File(fileName, 'r', libver='latest')
             grp = hdf[group]
+            # the fields must not refer to datasets of *hdf*, which is closed below
+            if heavy:
+                h5own = True
         elif h5group is not None:
             grp = h5group
         else:
