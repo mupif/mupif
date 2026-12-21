@@ -151,6 +151,14 @@ class Mesh_TestCase(unittest.TestCase):
             self.mesh2.getVertexLocalizer()
         self.assertIn('done in', out.getvalue())
 
+    def test_makeFromPyvtkUnstructuredGrid(self):
+        # pyvtk.UnstructuredGrid stand-in: points and one attribute per cell type
+        ugr=types.SimpleNamespace(points=[(0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.),(2.,0.,0.)],quad=[[0,1,2,3]],triangle=[[1,4,2],[0,1,3]])
+        m=mesh.UnstructuredMesh.makeFromPyvtkUnstructuredGrid(ugr)
+        self.assertEqual(m.getNumberOfCells(),3)
+        got=sorted((m.getCell(i).number,type(m.getCell(i)).__name__,tuple(m.getCell(i).vertices)) for i in range(3))
+        self.assertEqual(got,[(0,'Triangle_2d_lin',(1,4,2)),(1,'Triangle_2d_lin',(0,1,3)),(2,'Quad_2d_lin',(0,1,2,3))])
+
     def test_merge_unlabeled(self):
         # meshes without labels (as loaded from files) are concatenated
         def tri(x0):

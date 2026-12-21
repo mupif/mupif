@@ -782,12 +782,13 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
                 cgt = cellGeomNameMap[cellName]
             except KeyError:
                 raise NotImplementedError("pyvtk cell type '%s' is not handled by the mupif import routine." % cellName)
-            cells.append([
+            # one cell per row of vertex indices, numbered after the cells of the previous types
+            cells.extend([
                 cell.Cell.getClassForCellGeometryType(cgt)(
                     mesh=ret,
-                    number=len(cells),
+                    number=len(cells)+i,
                     label=None,
-                    vertices=[vertices[i].number for iv in val[i]]
+                    vertices=[vertices[iv].number for iv in val[i]]
                 ) for i in range(len(val))
             ])
         ret.setup(vertexList=vertices, cellList=cells)
