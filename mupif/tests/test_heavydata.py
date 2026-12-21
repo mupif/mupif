@@ -749,6 +749,19 @@ class HeavyStruct_TestCase(unittest.TestCase):
             np.testing.assert_almost_equal(valOld.value,valNew.value)
 
 
+    def test_51_schema_doc(self):
+        # the generated documentation had literal "{capitalize(key)}", "{dtype.name}", "(v)" and so on
+        import re
+        doc=mp.HeavyStruct.__doc__
+        for expected in ['``getElement()``, ``setElement(…)``','shape: ≤ 2 chars','named enumeration stored as uint8: none (0), axial (1)','nested data at ``molecule/{ROW}/``, schema ``org.mupif.sample.atom``']:
+            self.assertIn(expected,doc)
+        self.assertEqual(re.findall(r'\{(?!ROW\})[^}]*\}',doc),[])
+        schemas=json.loads(sampleSchemas_json)
+        for sch in schemas: sch['_schema']['naming']='property'
+        atomDoc=mp.heavystruct.makeSchemaRegistry(schemas)['org.mupif.sample.atom'].__doc__
+        self.assertIn('`element` [read-write]',atomDoc)
+        self.assertIn('`atomicNumber` [read-only]',atomDoc)
+
     def test_50_schema(self):
         import jsonschema
         import json

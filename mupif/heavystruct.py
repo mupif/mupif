@@ -435,8 +435,8 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
             if 'delim' not in v: ddoc['dtype'] = 'string (utf-8 encoded)'
             else:
                 if not isinstance(v['delim'],str) or len(v['delim'])<1: raise RuntimeError('*delim* must be a str instance with length at least 1.')
-                ddoc['type'] = 'string list (internal delimiter "{v["delim"]}")'
-            ddoc['shape'] = ('dynamic' if dt.itemsize==0 else '≤ {dt.itemsize} chars')
+                ddoc['dtype'] = f'string list (internal delimiter "{v["delim"]}")'
+            ddoc['shape'] = ('dynamic' if dt.itemsize==0 else f'≤ {dt.itemsize} chars')
         elif shape == 'variable':
             ddoc['dtype'] = f'`[{np.dtype(dtype).name},…]`'
             dtype = h5py.vlen_dtype(np.dtype(dtype))
@@ -483,11 +483,11 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
         else: raise RuntimeError(f'namingConvention must be "get-set" or "property" (not "{namingConvention}").')
     def makeDoc(key,doc,ro=False):
         if namingConvention=='get-set':
-            if ro: ret=" `get{capitalize(key)}()`: "+doc
-            else:  ret=" `get{capitalize(key)}()`, `set{capitalize(key)}(…)`: "+doc
+            if ro: ret=f" `get{capitalize(key)}()`: "+doc
+            else:  ret=f" `get{capitalize(key)}()`, `set{capitalize(key)}(…)`: "+doc
         elif namingConvention=='property':
-            if ro: ret=" `key` [read-only]: "+doc
-            else:  ret=" `key` [read-write]: "+doc
+            if ro: ret=f" `{key}` [read-only]: "+doc
+            else:  ret=f" `{key}` [read-write]: "+doc
         return ret
 
 
@@ -600,7 +600,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                 # min_scalar_type: signed when mn<0, otherwise unsigned; min_scalar_type should ensure appropriate range
                 dtype=(np.min_scalar_type(mx) if mn>=0 else mn.min_scalar_type(-max(abs(mn),abs(mx))))
                 ret.dtypes+=[(fq,dtype)]
-                ret.doc+=[docHead+': '+makeDoc(key,'named enumeration stored as {dtype.name}: '+', '.join([f'{k} (v)' for k,v in str2num.items()]),ro=False)]
+                ret.doc+=[docHead+': '+makeDoc(key,f'named enumeration stored as {dtype.name}: '+', '.join([f'{k} ({v})' for k,v in str2num.items()]),ro=False)]
                 ret.defaults[fq]=list(num2str.keys())[0] # first key is the default
                 ret.units[fq]=None
                 def getter(self,*,fq=fq):
@@ -729,7 +729,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                     ret=SchemaT(top=HeavyStruct.TopContext(h5group=subgrp,schemaRegistry=self.ctx.schemaRegistry,pyroIds=self.ctx.pyroIds),row=None)
                     # print(f"{fq}: schema is {SchemaT}, returning: {ret}.")
                     return _registeredWithDaemon(self,ret)
-                ret.doc+=[docHead+': '+makeDoc(key,'nested data at `{path}`, schema `{schema}`.',ro=True)]
+                ret.doc+=[docHead+': '+makeDoc(key,f'nested data at `{path}`, schema `{schema}`.',ro=True)]
                 addAccessors(meth,key,subschemaGetter)
             else:
                 # recurse
