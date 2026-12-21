@@ -25,7 +25,24 @@ class UniformRectilinearMesh(unittest.TestCase):
         # from rich.pretty import pprint
         # pprint(dict([(i,self.m1.getVertex(i).coords) for i in range(0,self.m1.getNumberOfVertices())]))
         # self.assertTrue(False)
-    # TODO: more tests
+
+    def test_evaluate_boundary(self):
+        # 3×3 vertices with values 0..8; points on the upper boundary are found as well
+        m=mp.UniformRectilinearMesh(origin=(0,0),spacing=(1,1),dims=(3,3))
+        f=mp.Field(mesh=m,fieldID=mp.DataID.FID_Displacement,valueType=mp.ValueType.Scalar,time=0*mp.Q.s,quantity=np.arange(9.)[:,None]*mp.U.m,fieldType=mp.FieldType.FT_vertexBased)
+        for pos,val in [((0.,0.),0.),((1.5,1.5),6.),((2.,1.),5.),((2.,2.),8.),((0.,2.),6.),((1.,2.),7.)]:
+            np.testing.assert_allclose(f.evaluate(pos).value,[val],err_msg=str(pos))
+        self.assertEqual(m.getCellLocalizer().getItemsInBBox(mp.BBox((2.5,0.),(3.,1.))),[])
+        with self.assertRaises(ValueError):
+            f.evaluate((2.5,1.))
+
+    def test_defaults_and_precision(self):
+        m=mp.UniformRectilinearMesh(dims=(2,2,2))
+        assert_array_equal(m.origin,[0,0,0])
+        m=mp.UniformRectilinearMesh(origin=(.1,0,0),spacing=(.1,1e-9,1),dims=(3,3,3))
+        self.assertEqual(m.origin.dtype,np.float64)
+        self.assertEqual(m.getVertex(1).coords[0],.1+.1)
+        self.assertEqual(m.getVertex(3).coords[1],1e-9)
 
 class Mesh_TestCase(unittest.TestCase):
     def setUp(self):
