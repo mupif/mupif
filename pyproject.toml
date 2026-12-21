@@ -24,8 +24,10 @@ classifiers = [
 # imported by mupif itself (most when "import mupif" runs); keep requirements.txt in step
 dependencies = [
     "numpy",
-    "pydantic>=2.6",
-    "numpydantic",
+    # upper bounds: numpydantic 1.x fails to build its schemas with pydantic 2.11 and newer, and numpydantic 2
+    # validates the shape of String values differently; lift them once mupif is tested with the newer versions
+    "pydantic>=2.6,<2.11",
+    "numpydantic<2",
     "typing_extensions",
     "Pyro5",
     "serpent",
