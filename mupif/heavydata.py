@@ -207,14 +207,23 @@ class HeavyDataBase(Data):
             raise RuntimeError('Backing storage not open'+('' if msg is None else f' ({msg})')+'.')
 
     def allocateDataset(self, *, h5loc, shape, **kw):
+        """
+        Creates the dataset *h5loc* in the backing storage, opening the storage first if needed.
+
+        :param str h5loc: path of the new dataset in the HDF5 file
+        :param tuple shape: shape of the dataset
+        :param kw: further arguments of :meth:`h5py.Group.create_dataset`; without ``dtype`` or ``data``, the
+            dataset stores double precision (``'f8'``), as the XDMF written by :meth:`HeavyUnstructuredMesh.writeXDMF`
+            declares; single precision would turn ``1e-50`` into 0 and ``1e40`` into infinity
+        :return: the new dataset
+        :rtype: h5py.Dataset
+        """
         if not self._h5obj:
             self.openStorage()
         if h5loc in self._h5obj:
             raise RuntimeError(f'Dataset {h5loc} already exists (shape {"×".join(self._h5obj[h5loc].shape)}).')
-        # ---- Fix for new version of h5py -----------------
         if 'dtype' not in kw and 'data' not in kw:
-            kw['dtype'] = 'f4'
-        # ---------------------------------------------------
+            kw['dtype'] = 'f8'
         return self._h5obj.create_dataset(h5loc, shape=shape, **kw)
 
     @pydantic.validate_call
@@ -399,8 +408,17 @@ class Hdf5OwningRefQuantity(Hdf5RefQuantity, HeavyDataBase):
     @staticmethod
     @pydantic.validate_call
     def makeFromQuantity(q: units.Quantity, h5path: str = '', h5loc: Optional[str] = '/quantity'):
+        """
+        Stores *q* in a new HDF5 file, with the dtype of its values.
+
+        :param units.Quantity q: the quantity to store
+        :param str h5path: the new HDF5 file (a temporary file if empty)
+        :param str h5loc: path of the dataset in the file
+        :return: the stored quantity, open for writing
+        :rtype: Hdf5OwningRefQuantity
+        """
         ret = Hdf5OwningRefQuantity(h5path=h5path, h5loc=h5loc, mode='create')
-        ret.allocateDataset(shape=q.value.shape, unit=q.unit)
+        ret.allocateDataset(shape=q.value.shape, unit=q.unit, dtype=q.value.dtype)
         ret.value[:] = q.value
         assert (q.value[:] == ret.value[:]).all()
         assert q.unit == ret.unit
@@ -431,7 +449,7 @@ class Hdf5HeavyProperty(Property, HeavyDataBase):
     @staticmethod
     def make(*, quantity, propID, valueType):
         ret = Hdf5HeavyProperty(quantity=quantity, propID=propID, valueType=valueType)
-        ret.dataset = ret.allocateDataset(h5loc=propID.name, shape=quantity.value.shape)
+        ret.dataset = ret.allocateDataset(h5loc=propID.name, shape=quantity.value.shape, dtype=quantity.value.dtype)
         ret.dataset.attrs['unit'] = str(quantity.unit)
         ret.dataset.attrs['valueType'] = valueType.name
         ret.dataset[:] = quantity.value

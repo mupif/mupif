@@ -38,6 +38,12 @@ class Hdf5HeavyProperty_TestCase(unittest.TestCase):
         self.assertEqual(hp2.unit,mp.units.Unit('m/s'))
 
 
+    def test_02_precision(self):
+        hp=mp.Hdf5HeavyProperty.make(propID=mp.DataID.PID_Concentration,quantity=mp.Quantity(value=np.array([1e-50,1e40,1/3]),unit='m/s'),valueType=mp.ValueType.Scalar)
+        self.assertEqual(hp.dataset.dtype,np.float64)
+        self.assertEqual([float(v) for v in hp.value[:]],[1e-50,1e40,1/3])
+
+
 class Hdf5Quantity_TestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -159,6 +165,20 @@ class Hdf5Quantity_TestCase(unittest.TestCase):
         self.assertEqual(hq.value[1],44)
         hq.reopenData(mode='readwrite')
         self.assertEqual(hq.value[1],44)
+    def test_22_makeFromQuantityPrecision(self):
+        # values that single precision cannot hold come back exactly
+        # (compared as Python floats: numpy would compare float32 with a float cast to float32)
+        q=mp.Quantity(value=np.array([1e-50,1e40,1/3]),unit='m/s')
+        hq=mp.Hdf5OwningRefQuantity.makeFromQuantity(q)
+        self.assertEqual(hq.dataset.dtype,np.float64)
+        self.assertEqual([float(v) for v in hq.value[:]],[1e-50,1e40,1/3])
+        # the source dtype is kept
+        q32=mp.Quantity(value=np.array([1.5,2.5],dtype='f4'),unit='m/s')
+        self.assertEqual(mp.Hdf5OwningRefQuantity.makeFromQuantity(q32).dataset.dtype,np.float32)
+        # allocating without a dtype gives double precision
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,),unit='m')
+        self.assertEqual(hq.dataset.dtype,np.float64)
     def test_23_toQuantity(self):
         self.hq.openData(mode='readonly')
         q=self.hq.toQuantity()
@@ -669,5 +689,24 @@ class HeavyMesh_TestCase(unittest.TestCase):
         mesh,fields=mp.HeavyUnstructuredMesh.load(h5path)
         val1=fields[0].evaluate((.1,.1,.1))
         self.assertEqual(val0,val1)
+        mesh.closeData()
+
+    def test_heavyFieldPrecision(self):
+        cls=self.__class__
+        box=mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.5)
+        values=[1e-50,1e40,1/3,2/3,1e-300,1e300,-1/7,0.]
+        h5path=f'{cls.tmp}/precision.h5'
+        with mp.HeavyUnstructuredMesh(h5path=h5path,mode='overwrite') as mesh:
+            mesh.fromMeshioMesh(box)
+            self.assertEqual(mesh.getNumberOfCells(),len(values))
+            kw=dict(fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Scalar,unit='Pa')
+            f64=mesh.makeHeavyField(fieldID=mp.DataID.FID_Pressure,**kw)
+            f32=mesh.makeHeavyField(fieldID=mp.DataID.FID_Temperature,dtype='f4',**kw)
+            f64.value[:]=values
+            self.assertEqual(f64.quantity.dataset.dtype,np.float64)
+            self.assertEqual(f32.quantity.dataset.dtype,np.float32)
+        mesh,fields=mp.HeavyUnstructuredMesh.load(h5path)
+        byID={f.fieldID:f for f in fields}
+        self.assertEqual([float(v) for v in byID[mp.DataID.FID_Pressure].value[:]],values)
         mesh.closeData()
 

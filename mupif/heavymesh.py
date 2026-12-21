@@ -273,17 +273,14 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         >>>     # write XDMF (can be opened in Paraview)
         >>>     t3.writeXDMF(xdmf='/tmp/t3.xdmf',fields=[pressure,velocity])
 
-
+        :param dtype: type of the stored values; double precision (``'f8'``) by default, as the XDMF written by
+            :meth:`writeXDMF` declares
         '''
         n=(self.getNumberOfVertices() if fieldType==FieldType.FT_vertexBased else self.getNumberOfCells())
         if valueType.getNumberOfComponents()==1: shape=(n,)
         else: shape=(n,valueType.getNumberOfComponents())
-        kw=dict(chunks=True,compression='gzip',compression_opts=9)
+        kw=dict(chunks=True,compression='gzip',compression_opts=9,dtype=dtype)
         if not h5path:
-            # ---- Fix for new version of h5py -----------------
-            if 'dtype' not in kw and 'data' not in kw:
-                kw['dtype'] = 'f4'
-            # ---------------------------------------------------
             ds=self._h5grp.create_dataset(self.GRP_FIELDS+'/'+fieldID.name,shape=shape,**kw)
             hq=Hdf5RefQuantity(dataset=ds,unit=unit)
         else:
