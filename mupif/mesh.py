@@ -388,7 +388,7 @@ class Mesh(baredata.BareData):
             mask = [(y-x) > 0.0 for x, y in zip(minc, maxc)]
             self._vertexOctree = octree.Octree(minc, size, tuple(mask))
             if debug: 
-                t0 = time.clock()
+                t0 = time.perf_counter()
                 print("Mesh: setting up vertex octree ...\nminc=", minc, "size:", size, "mask:", mask, "\n")
             # add mesh vertices into octree
             for iv, vertex in enumerate(self.vertices()):
@@ -396,7 +396,7 @@ class Mesh(baredata.BareData):
                     print(f'  {iv=}, {vertex=}')
                 self._vertexOctree.insert(iv, vertex.getBBox())
             if debug:
-                print("done in ", time.clock() - t0, "[s]")
+                print("done in ", time.perf_counter() - t0, "[s]")
 
             return self._vertexOctree
 

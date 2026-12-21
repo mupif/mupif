@@ -143,6 +143,14 @@ class Mesh_TestCase(unittest.TestCase):
         self.assertEqual(self.mesh3.getCell(2).getVertices()[0].label, 16)
         self.assertEqual(self.mesh3.getCell(2).getVertices()[1].label, 5)
 
+    def test_vertexLocalizer_debug(self):
+        # the debug output of the vertex localizer used time.clock, removed in Python 3.8
+        from unittest import mock
+        import io, contextlib
+        with mock.patch.object(mesh, 'debug', 1), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.mesh2.getVertexLocalizer()
+        self.assertIn('done in', out.getvalue())
+
     def test_merge_unlabeled(self):
         # meshes without labels (as loaded from files) are concatenated
         def tri(x0):
