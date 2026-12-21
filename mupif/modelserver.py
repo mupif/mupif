@@ -542,6 +542,10 @@ class ModelServer (modelserverbase.ModelServerBase):
             # the model was logged, and sent to the workflow)
             base.setdefault('MUPIF_LOG_LEVEL', 'INFO')
             base['MUPIF_LOG_PROCESSNAME'] = f'{jobID}'
+            # the job talks to the nameserver and to the workflow as the server does: with the server's Pyro TLS
+            # configuration (also when it was set by configureTLS rather than by MUPIF_SSL_*), or without TLS
+            base = {k: v for k, v in base.items() if k not in pyroutil.TLS_ENV}
+            base.update(pyroutil.tlsEnvironment())
             # the launcher chooses the interpreter and its environment (the server's own one by
             # default, see mupif.launcher.LocalPythonLauncher, which also puts the server's
             # sys.path to PYTHONPATH so that the job can import what the server could). It

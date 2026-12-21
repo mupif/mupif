@@ -10,10 +10,18 @@ import sys
 import time
 
 import pytest
+import Pyro5.api
 
 import mupif as mp
 from mupif import tlscerts
+from mupif.tests import testApp
 from mupif.tests.test_modelserver import availablePort
+
+
+@Pyro5.api.expose
+class TlsApp(testApp.testApp):
+    'A model reporting the TLS configuration of its job.'
+    def getTlsEnvironment(self): return mp.pyroutil.tlsEnvironment()
 
 
 @pytest.fixture(scope='module')
@@ -196,3 +204,65 @@ def test_tls_configuration_errors(pki, env, message):
     assert message in str(e.value) or message in str(e.value.__cause__)
     assert mp.pyroutil.tlsConfig() is before
 
+
+JOB = r'''
+import os, sys, tempfile, Pyro5.api, mupif as mp
+from mupif.tests.test_tls import TlsApp
+port, cert, key, ca = sys.argv[1:5]
+# configured in code: the job gets the configuration from the server, not from the server's environment
+assert not any(k.startswith('MUPIF_SSL_') for k in os.environ)
+mp.pyroutil.configureTLS(cert, key, ca)
+nsBg = mp.pyroutil.runNameserverBg(nshost='127.0.0.1', nsport=int(port))
+ns = mp.pyroutil.connectNameserver(nshost='127.0.0.1', nsport=nsBg.port)
+with tempfile.TemporaryDirectory() as tmp:
+    srv = mp.ModelServer(ns=ns, appName='tls-app', workDir=tmp, appClass=TlsApp, maxJobs=1)
+    try:
+        ret, jobID, _ = srv.allocateJob(user='user')
+        (st,) = srv.getStatus()
+        with Pyro5.api.Proxy(st.uri) as model:
+            # the job's TLS configuration, seen by the job itself
+            print('result', model.getApplicationSignature(), sorted(model.getTlsEnvironment()))
+            model.terminate()
+        srv.terminateJob(jobID)
+    finally:
+        srv.terminate()
+'''
+
+
+def test_tls_job_inherits_configuration(pki):
+    'A model server with TLS (configured in code) starts a job which registers in the nameserver and is called over TLS.'
+    cert, key = pki['server']
+    env = tlsEnv(pki, None)
+    res = subprocess.run([sys.executable, '-c', JOB, str(availablePort(9500, 9599)), str(cert), str(key), str(pki['ca'])],
+                         env=env, capture_output=True, text=True, encoding='utf-8', timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    out = res.stdout.strip().splitlines()[-1]
+    assert out.startswith('result') and "['MUPIF_SSL_CA', 'MUPIF_SSL_CERT', 'MUPIF_SSL_CHECK_HOSTNAME', 'MUPIF_SSL_KEY']" in out, out
+
+
+@pytest.fixture
+def tlsOn(pki):
+    'TLS configured in this process with the "server" certificate; the previous configuration restored afterwards.'
+    prev = mp.pyroutil.tlsConfig()
+    cert, key = pki['server']
+    cfg = mp.pyroutil.configureTLS(str(cert), str(key), str(pki['ca']))
+    yield cfg
+    if prev is None:
+        mp.pyroutil.configureTLS(None)
+    else:
+        mp.pyroutil.configureTLS(prev.cert, prev.key, prev.ca, prev.checkHostname)
+
+
+@pytest.mark.skipif(sys.platform.startswith('win'), reason='Apptainer runs on Linux only (and "C:" cannot be bound)')
+def test_tls_files_bound_into_container(tmp_path, tlsOn):
+    'An Apptainer job gets the certificate files its MUPIF_SSL_* variables name, read-only at the same paths.'
+    from mupif.launcher import ApptainerLauncher
+    la = ApptainerLauncher(tmp_path, image='docker://r/m@sha256:' + 'a' * 64, apptainer='/usr/bin/apptainer')
+    cmd = la.command(['-c', 'pass'], workDir=str(tmp_path))
+    binds = [cmd[i + 1] for i, a in enumerate(cmd) if a == '--bind']
+    for f in (tlsOn.cert, tlsOn.key, tlsOn.ca):
+        assert f'{f}:{f}:ro' in binds
+    inside = {k[len('APPTAINERENV_'):]: v for k, v in la.env(tlsOn.environment()).items() if k.startswith('APPTAINERENV_')}
+    assert {k: v for k, v in inside.items() if k.startswith('MUPIF_SSL_')} == tlsOn.environment()
+    mp.pyroutil.configureTLS(None)
+    assert not any(a.endswith('.crt:ro') for a in la.command(['-c', 'pass'], workDir=str(tmp_path)))

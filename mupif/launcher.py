@@ -336,6 +336,8 @@ class ApptainerLauncher(Launcher):
     * the job's ``MUPIF_*`` variables and the host capabilities' variables passed in
       (``APPTAINERENV_<name>``), the capabilities' ``PATH`` entries prepended
       (``APPTAINERENV_PREPEND_PATH``), their directories (*binds*) bound read-only at the same path;
+    * with Pyro TLS (``MUPIF_SSL_*``), the server's certificate, key and CA certificate bound read-only at
+      the same paths: the job uses the server's TLS configuration;
     * ``--nv`` if *gpu*.
 
     The container shares the host's network (Apptainer's default), so the model's Pyro daemon is
@@ -488,7 +490,22 @@ class ApptainerLauncher(Launcher):
         cmd += ['--bind', f'{workDir}:{workDir}', '--bind', f'{self.packageDir}:{self.CONTAINER_PACKAGE_DIR}:ro']
         for b in self.binds:
             cmd += ['--bind', f'{b}:{b}:ro']
+        for f in self._tlsFiles():
+            cmd += ['--bind', f'{f}:{f}:ro']
         return cmd + [str(self.sif), self.python, *bootstrap]
+
+    def _tlsFiles(self) -> list[str]:
+        """
+        The files of the server's Pyro TLS configuration (:func:`mupif.pyroutil.configureTLS`), bound read-only
+        at the same paths: the job gets the server's ``MUPIF_SSL_*`` variables (see
+        :class:`mupif.modelserver.ModelServer`), which name them.
+        """
+        from . import pyroutil
+        cfg = pyroutil.tlsConfig()
+        files = [] if cfg is None else cfg.files()
+        for f in files:
+            self._checkBindPath(f)
+        return files
 
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
         """
