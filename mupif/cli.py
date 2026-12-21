@@ -103,17 +103,21 @@ def list():
 def ns_serve(host: str = typer.Option('127.0.0.1', help='address to listen on (the VPN address of the host, not 0.0.0.0)'),
              port: int = typer.Option(9090, help='port'),
              storage: typing.Optional[str] = typer.Option(None, help='Pyro storage of the entries, e.g. sql:/path/ns.sqlite (default: in memory)'),
-             broadcast: bool = typer.Option(False, help='answer UDP broadcast lookups (on all interfaces)')):
+             broadcast: bool = typer.Option(False, help='answer UDP broadcast lookups (on all interfaces)'),
+             threads: int = typer.Option(500, help='most connections served at once (each open proxy holds one; Pyro\'s default is 80)')):
     '''
     Run a nameserver, with Pyro TLS if MUPIF_SSL_* are set.
 
     Unlike pyro5-ns, it takes its TLS configuration from MUPIF_SSL_* (as all MuPIF processes), trusting the
-    deployment's CA only, and it serves each connection in a thread of its own.
+    deployment's CA only, and it serves each connection in a thread of its own. Every process of the platform
+    keeps its nameserver connection open (servers, jobs, workflows, the scheduler, the monitor): with Pyro's
+    default of 80 threads, the 81st was refused ("no free workers"); the pool grows up to --threads as needed.
     '''
     import Pyro5, Pyro5.nameserver
     import mupif.pyroutil
     # a multiplex server is held up by a client that connects and sends nothing
     Pyro5.config.SERVERTYPE = 'thread'
+    Pyro5.config.THREADPOOL_SIZE = threads
     tls = mupif.pyroutil.tlsConfig()
     print(f'Nameserver on {host}:{port}, TLS {"on (" + tls.cert + ")" if tls else "off"}, storage {storage or "memory"}', flush=True)
     Pyro5.nameserver.start_ns_loop(host, port, enableBroadcast=broadcast, storage=storage)

@@ -316,6 +316,42 @@ def test_ns_serve(pki):
         p.stdout.close()
 
 
+MANY_CLIENTS = r'''
+import sys, Pyro5.api, mupif
+proxies = []
+try:
+    for i in range(int(sys.argv[2])):
+        p = Pyro5.api.Proxy(f'PYRO:Pyro.NameServer@127.0.0.1:{sys.argv[1]}')
+        p.ping()
+        proxies.append(p)
+    print('result', len(proxies))
+except Exception as e:
+    print('error', len(proxies), type(e).__name__, e)
+'''
+
+
+@pytest.mark.parametrize('threads,ok', [(None, True), ('20', False)])
+def test_ns_serve_many_connections(threads, ok):
+    'mupif-cli ns serve keeps 100 connections open at once (Pyro\'s default pool of 80 threads refused the 81st); --threads limits it.'
+    from mupif.tests.test_modelserver import waitPort
+    port = availablePort(9500, 9599)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('MUPIF_SSL_', 'PYRO_'))}
+    p = subprocess.Popen([sys.executable, '-m', 'mupif.cli', 'ns', 'serve', '--host', '127.0.0.1', '--port', str(port)]
+                         + (['--threads', threads] if threads else []),
+                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        waitPort(('127.0.0.1', port), timeout=30)
+        out = subprocess.run([sys.executable, '-c', MANY_CLIENTS, str(port), '100'], env=env, capture_output=True,
+                             text=True, encoding='utf-8', timeout=120).stdout.strip().splitlines()[-1]
+        if ok:
+            assert out == 'result 100', out
+        else:
+            assert out.startswith('error 20 ') and 'free worker' in out, out
+    finally:
+        p.kill()
+        p.wait(10)
+
+
 def test_ns_subcommands_do_not_list(monkeypatch):
     '"mupif-cli ns" lists the nameserver; "ns serve" does not (the group callback was the list command, run before any subcommand).'
     from typer.testing import CliRunner
