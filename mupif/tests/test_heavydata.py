@@ -44,6 +44,81 @@ class Hdf5HeavyProperty_TestCase(unittest.TestCase):
         self.assertEqual([float(v) for v in hp.value[:]],[1e-50,1e40,1/3])
 
 
+class Leaks_TestCase(unittest.TestCase):
+    @staticmethod
+    def _struct():
+        # a small HeavyStruct in a new temporary file
+        h=mp.HeavyStruct(mode='create',schemaName='org.mupif.sample.grain',schemasJson=sampleSchemas_json)
+        with h as grains: grains.resize(size=1)
+        return h
+
+    @unittest.skipUnless(os.path.isdir('/proc/self/fd'), 'needs /proc/self/fd')
+    def test_01_no_fd_leak(self):
+        import gc
+        def work():
+            for i in range(10):
+                h=self._struct()
+                h.cloneHandle()
+                h.openData(mode='copy-readwrite')
+                h.closeData()
+                hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+                hq.allocateDataset(shape=(3,),unit='m')
+                hq.closeData()
+        def tmpFds():
+            # descriptors open on mupif's temporary files (other descriptors, such as sockets of other tests, vary)
+            ret=0
+            for fd in os.listdir('/proc/self/fd'):
+                try: ret+=('mupif-tmp' in os.readlink(f'/proc/self/fd/{fd}'))
+                except OSError: pass  # closed meanwhile
+            return ret
+        work(); gc.collect()
+        before=tmpFds()
+        work(); gc.collect()
+        self.assertEqual(tmpFds(),before)
+
+    def test_02_temporaries_removed(self):
+        import gc
+        h=self._struct()
+        clone=h.cloneHandle()
+        paths=[h.h5path,clone.h5path]
+        h.openData(mode='copy-readwrite')
+        paths.append(h.h5path)
+        h.closeData()
+        # closing keeps the file (it can be opened again)
+        h.openData(mode='readonly'); h.closeData()
+        self.assertTrue(all(os.path.exists(p) for p in paths))
+        del h,clone; gc.collect()
+        self.assertEqual([p for p in paths if os.path.exists(p)],[])
+
+    def test_03_moved_temporary_kept(self):
+        import gc
+        with tempfile.TemporaryDirectory() as tmp:
+            hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+            hq.allocateDataset(shape=(3,),unit='m')
+            hq.closeData()
+            old=hq.h5path
+            hq.moveStorage(tmp+'/kept.h5')
+            del hq; gc.collect()
+            self.assertTrue(os.path.exists(tmp+'/kept.h5'))
+            self.assertFalse(os.path.exists(old))
+
+    def test_04_repack_cleans_up(self):
+        from unittest import mock
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,),unit='m')
+        hq.closeData()
+        def fakeRepack(cmd,check):
+            # h5repack writes its output, then fails
+            with open(cmd[2],'wb') as f: f.write(b'partial')
+            raise mp.heavydata.subprocess.CalledProcessError(1,cmd)
+        with mock.patch.object(mp.heavydata.subprocess,'run',fakeRepack):
+            hq.repack()
+        self.assertFalse(os.path.exists(hq.h5path+'.~repacked~'))
+        hq.openData(mode='readonly')
+        self.assertEqual(hq.value.shape,(3,))
+        hq.closeData()
+
+
 class Hdf5Quantity_TestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
