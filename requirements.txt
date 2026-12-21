@@ -28,5 +28,7 @@ rich==15.0.0
 colorlog==6.12.0
 pytest-timeout==2.4.0
 requests==2.34.2
+# TLS certificates (mupif.tlscerts, mupif-cli tls)
+cryptography==50.0.2
 # pseudo-dependency to fail on python < 3.11 early
 MUPIF_REQUIRES_PYTHON_AT_LEAST_VERSION_3.11; python_version < '3.11'

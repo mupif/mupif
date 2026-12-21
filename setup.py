@@ -91,6 +91,8 @@ MuPIF has been developped at Czech Technical University by Borek Patzak and cowo
         # imported when mupif is imported (ndtypes, pyrofile, field, util): without them, "import mupif"
         # fails in an environment installed from this file alone (e.g. a model package environment)
         'numpydantic', 'requests', 'typing_extensions', 'colorlog',
+        # creates the TLS certificates (mupif.tlscerts, mupif-cli tls); asyncssh needs it too, but mupif imports it
+        'cryptography',
     ],
     include_package_data=True,
     zip_safe=False, # until importlib.resource works flawlessly with certs (does not currently)
