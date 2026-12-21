@@ -126,14 +126,20 @@ def availablePort(p0,p1,host='127.0.0.1'):
     raise RuntimeError(f'No free port at {host}:{p0}…{p1}')
 
 def waitPort(hostPort,timeout=10,dt=.1):
+    '''
+    Wait until something accepts connections at *hostPort*, trying every *dt* seconds for *timeout* seconds.
+
+    Each attempt uses a new socket: on Windows, a socket whose connect timed out is still connecting, and connecting
+    it again fails ("already connected", WinError 10056) even once the port accepts connections.
+
+    :raises RuntimeError: on timeout
+    '''
     import socket,time
-    s=socket.socket()
     t0=time.time()
-    s.settimeout(dt)
     while True:
         try:
-            s.connect(hostPort)
-            return
+            with socket.create_connection(hostPort,timeout=max(dt,1.)):
+                return
         except OSError:
             if time.time()-t0>timeout: raise RuntimeError(f'Timeout {timeout} s connecting to {hostPort[0]}:{hostPort[1]}')
             time.sleep(dt)
@@ -1027,3 +1033,25 @@ def test_jobArgsNotOnCommandLine(tmp_path):
     assert mp.modelserver.resolveEntrypoint(mp.modelserver.classEntrypoint(ModelServer_TestCase))==ModelServer_TestCase
     class Local: pass
     with pytest.raises(ValueError): mp.modelserver.classEntrypoint(Local)
+
+
+def test_waitPort():
+    'waitPort returns once the port accepts connections (opened after the first attempts), and times out on a closed port.'
+    import socket, threading, time
+    port=availablePort(9600,9699)
+    srv=socket.socket()
+    def listenLater():
+        time.sleep(.5)
+        srv.bind(('127.0.0.1',port))
+        srv.listen()
+    t=threading.Thread(target=listenLater)
+    t.start()
+    try:
+        t0=time.time()
+        waitPort(('127.0.0.1',port),timeout=20)
+        assert time.time()-t0>=.4
+    finally:
+        t.join()
+        srv.close()
+    with pytest.raises(RuntimeError,match='Timeout'):
+        waitPort(('127.0.0.1',availablePort(9600,9699)),timeout=.3)
