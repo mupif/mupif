@@ -854,6 +854,21 @@ class HeavyMesh_TestCase(unittest.TestCase):
                     self.assertEqual(loc.getItemsInBBox(mp.BBox(tuple(q-.1),tuple(q+.1))),expect)
                 self.assertIs(mesh.getVertexLocalizer(),loc)
 
+    def test_appendDropsLocalizers(self):
+        # appending vertices or cells drops the localizers built so far: they would not know the new items
+        cls=self.__class__
+        CGT=mp.cellgeometrytype.CGT
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/append.h5',mode='overwrite',dim=2) as mesh:
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(1.,1.),(0.,1.)]))
+            mesh.appendCells(types=[CGT.QUAD],conn=[[0,1,2,3]])
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((.5,.5),(.5,.5))),{0})
+            self.assertEqual(mesh.getVertexLocalizer().getItemsInBBox(mp.BBox((.9,.9),(1.1,1.1))),{2})
+            mesh.appendVertices(np.array([(2.,0.),(2.,1.)]))
+            self.assertEqual(mesh.getVertexLocalizer().getItemsInBBox(mp.BBox((1.9,.9),(2.1,1.1))),{5})
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((1.5,.5),(1.5,.5))),set())
+            mesh.appendCells(types=[CGT.QUAD],conn=[[1,4,5,2]])
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((1.5,.5),(1.5,.5))),{1})
+
     @pytest.mark.timeout(120)
     def test_localizerSpeed(self):
         # the localizer of ~5000 cells is built in less time than reading the boxes of a tenth of them cell by cell,

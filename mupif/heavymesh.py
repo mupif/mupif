@@ -203,11 +203,13 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
 
     def appendVertices(self, coords: np.ndarray):
         """
-        Append vertices to the mesh (in its group :attr:`h5group` of the file).
+        Append vertices to the mesh (in its group :attr:`h5group` of the file). The localizers built so far are
+        dropped (rebuilt on next use).
 
         :param numpy.ndarray coords: coordinates, one vertex per row of :attr:`dim` numbers
         """
         self._ensureData()
+        self._setDirty()
         return self.appendVertices_static(self._h5grp,self.dim,coords)
         
     @staticmethod
@@ -221,7 +223,15 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         h5grp[HeavyUnstructuredMesh.GRP_VERTS][l0:l1]=coords
 
     def appendCells(self,types,conn):
+        """
+        Append cells to the mesh (in its group :attr:`h5group` of the file). The localizers built so far are
+        dropped (rebuilt on next use).
+
+        :param types: cell geometry types (:class:`mupif.cellgeometrytype.CGT`), one per cell
+        :param conn: vertex numbers of each cell
+        """
         self._ensureData()
+        self._setDirty()
         return self.appendCells_static(self._h5grp,types,conn)
 
     @staticmethod
