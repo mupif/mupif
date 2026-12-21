@@ -220,12 +220,11 @@ class Mesh(baredata.BareData):
         """
         Return all cells as 2x numpy.array; each i-th row contains vertex indices for i-th cell. Does in 2 passes,
         first to determine maximum number of vertices per cell (to shape the field accordingly). For cells with less
-        vertices than the maximum, excess ones are assigned the invalid value of -1.
+        vertices than the maximum, excess ones are assigned the invalid value of -1, which readers must skip
+        (:meth:`UnstructuredMesh.makeFromHdf5group` does).
 
         :return: (cell_types,cell_vertices)
         :rtype: (numpy.array,numpy.array)
-
-        .. note:: This method has not been tested yet.
         """
         # determine the maximum number of vertices
         mnv = 0
@@ -846,13 +845,14 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
         mvc, mct, mci = h5grp['vertex_coords'], h5grp['cell_types'], h5grp['cell_vertices']
         # construct vertices
         vertices = [Vertex(number=vi, label=None, coords=tuple(mvc[vi])) for vi in range(mvc.shape[0])]
+        # rows of cells with fewer vertices than the largest cell are padded with -1 (see getCells), which is not a
+        # vertex: index -1 would be the last vertex of the mesh
         cells = [
             Cell.getClassForCellGeometryType(mct[ci])(
                 mesh=ret,
                 number=ci,
                 label=None,
-                # vertices=tuple(mci[ci])
-                vertices=[vertices[i].number for i in mci[ci]]
+                vertices=[vertices[i].number for i in mci[ci] if i >= 0]
             ) for ci in range(mct.shape[0])
         ]
         ret.setup(vertexList=vertices, cellList=cells)

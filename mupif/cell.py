@@ -79,6 +79,23 @@ class Cell(baredata.BareData):
 
     def __hash__(self): return id(self)
 
+    @pydantic.model_validator(mode='after')
+    def _checkNumberOfVertices(self):
+        """
+        A cell of a concrete geometry type must have the number of vertices of that type (for example 3 for
+        :class:`Triangle_2d_lin`); the abstract :class:`Cell` is not checked.
+
+        :raises ValueError: the number of vertices does not match the geometry type
+        """
+        try:
+            cgt = type(self).getGeometryType()
+        except NotImplementedError:
+            return self
+        expected = cellgeometrytype.cgt2numVerts.get(cgt)
+        if expected is not None and len(self.vertices) != expected:
+            raise ValueError(f'{type(self).__name__} needs {expected} vertices, got {len(self.vertices)}: {self.vertices}.')
+        return self
+
     # static attribute (cache)
     _subclasses = {}
 

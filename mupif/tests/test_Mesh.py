@@ -147,5 +147,39 @@ class Mesh_TestCase(unittest.TestCase):
         #import pyvtk
         #self.assertTrue(isinstance(self.res,pyvtk.DataSet.DataSet),'error in getVTKRepresentation')
 
+class MixedCells_TestCase(unittest.TestCase):
+    """A mesh of cells with different numbers of vertices."""
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.mesh = mesh.UnstructuredMesh()
+        self.mesh.setup([mkVertex(i, i, c) for i, c in enumerate([(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (2., 0., 0.)])], [
+            cell.Quad_2d_lin(mesh=self.mesh, number=0, label=0, vertices=(0, 1, 2, 3)),
+            cell.Triangle_2d_lin(mesh=self.mesh, number=1, label=1, vertices=(1, 4, 2)),
+        ])
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_hdf5_roundtrip(self):
+        import h5py
+        # the triangle's row is padded with -1 in the file, which must not come back as the last vertex
+        with h5py.File(self.tmpdir.name+'/mixed.h5', 'w') as f:
+            loaded = mesh.UnstructuredMesh.makeFromHdf5group(self.mesh.asHdf5Object(f))
+            self.assertEqual(loaded.getNumberOfCells(), 2)
+            for i in range(2):
+                orig, back = self.mesh.getCell(i), loaded.getCell(i)
+                self.assertIs(type(back), type(orig))
+                self.assertEqual(back.vertices, orig.vertices)
+
+    def test_vertex_count_checked(self):
+        with self.assertRaisesRegex(ValueError, 'needs 3 vertices, got 4'):
+            cell.Triangle_2d_lin(mesh=self.mesh, number=1, vertices=(1, 4, 2, 3))
+        with self.assertRaisesRegex(ValueError, 'needs 8 vertices'):
+            cell.Brick_3d_lin(mesh=self.mesh, number=1, vertices=(0, 1, 2, 3))
+        # the abstract cell takes any number
+        cell.Cell(mesh=self.mesh, number=1, vertices=(0, 1))
+
+
 # python test_Mesh.py for stand-alone test being run
 if __name__=='__main__': unittest.main()
