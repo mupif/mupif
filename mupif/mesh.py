@@ -885,5 +885,8 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
 # (this avoids circular import issues)
 Mesh.model_rebuild()
 UnstructuredMesh.model_rebuild()
-# call modeL-rebuild on all derived classes of Cell
-for C in cell.Cell.__subclasses__(): C.model_rebuild()
+# and on Cell and all classes derived from it (subclasses of subclasses too): newer pydantic (2.10+) needs Cell itself
+# complete as well, or validating any cell fails with "Cell is not fully defined"
+_cellClasses = [cell.Cell]
+for C in _cellClasses: _cellClasses.extend(C.__subclasses__())  # the loop visits what it appends
+for C in _cellClasses: C.model_rebuild()
