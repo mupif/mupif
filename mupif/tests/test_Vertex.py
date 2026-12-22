@@ -69,6 +69,7 @@ class Vertex_TestCase(unittest.TestCase):
         coords = vertex[2]
         assert_array_equal(coords, self.v21.getCoordinates())
         self.assertEqual(num, self.v21.getNumber())
+        self.assertEqual(label, self.v21.label)
 
 
 # python test_Vertex.py for stand-alone test being run

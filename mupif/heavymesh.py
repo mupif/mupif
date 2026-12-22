@@ -91,26 +91,92 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         conn=self._h5grp[self.GRP_CELL_CONN][offset+1:offset+1+nVerts]
         return CellType(number=i,label=None,vertices=tuple(conn),mesh=self)
 
-    def getCellLocalizer(self):
-        if self._cellOctree: return self._cellOctree
-        bb=self.getGlobalBBox()
-        # move all this to the octree ctor?
-        minc, maxc = bb.coords_ll, bb.coords_ur
-        size = max(y-x for x, y in zip(minc, maxc))
-        mask = [(y-x) > 0.0 for x, y in zip(minc, maxc)]
-        self._cellOctree = octree.Octree(minc, size, tuple(mask))
+    @staticmethod
+    def _cellBBoxes(verts,conn,offsets,relPad=1e-5):
+        """
+        Bounding boxes of cells, computed from the connectivity arrays (vectorised, by cell type), as
+        :meth:`mupif.cell.Cell.getBBox` computes them one cell at a time: the tight box enlarged by *relPad* times
+        its size along each axis (a zero size counting as the box's largest size).
+
+        :param numpy.ndarray verts: coordinates of all vertices of the mesh, one per row
+        :param numpy.ndarray conn: part of the connectivity array (:attr:`GRP_CELL_CONN`): for each cell its XDMF
+            type followed by its vertices
+        :param numpy.ndarray offsets: start of each cell in *conn*
+        :param float relPad: relative padding
+        :return: lower and upper corners, one row per cell
+        :rtype: (numpy.ndarray, numpy.ndarray)
+        """
+        n=len(offsets)
+        mn,mx=np.empty((n,verts.shape[1])),np.empty((n,verts.shape[1]))
+        types=conn[offsets]
+        for xdmfType in np.unique(types):
+            nv=CGT.cgt2numVerts[CGT.xdmfIndex2cgt[int(xdmfType)]]
+            which=np.nonzero(types==xdmfType)[0]
+            # vertex numbers of these cells, one cell per row; then their coordinates
+            vv=conn[offsets[which,None]+1+np.arange(nv)]
+            coords=verts[vv]
+            mn[which],mx[which]=coords.min(axis=1),coords.max(axis=1)
+        if relPad:
+            sz=mx-mn
+            sz=np.where(sz==0,sz.max(axis=1,keepdims=True),sz)
+            mn-=relPad*sz
+            mx+=relPad*sz
+        return mn,mx
+
+    @staticmethod
+    def _emptyOctree(verts):
+        """
+        An empty octree spanning the vertices (as :meth:`mupif.mesh.Mesh.getVertexLocalizer` sets it up from
+        :meth:`getGlobalBBox`).
+
+        :param numpy.ndarray verts: coordinates of all vertices of the mesh, one per row
+        :rtype: mupif.octree.Octree
+        """
+        minc, maxc = verts.min(axis=0), verts.max(axis=0)
+        size = float(max(maxc-minc))
+        mask = tuple(bool(y-x > 0.0) for x, y in zip(minc, maxc))
+        return octree.Octree(tuple(minc), size, mask)
+
+    def getVertexLocalizer(self):
+        """
+        The vertex localizer (an :class:`~mupif.octree.Octree` of vertex indices), built on first use from the
+        vertex array read at once, not vertex by vertex from the file; a vertex's box is its point.
+
+        :rtype: mupif.octree.Octree
+        """
+        if self._vertexOctree: return self._vertexOctree
+        self._ensureData()
         verts=np.array(self._h5grp[self.GRP_VERTS])
+        self._vertexOctree=self._emptyOctree(verts)
+        self._vertexOctree.insertArrays(np.arange(len(verts)),verts,verts)
+        return self._vertexOctree
+
+    def getCellLocalizer(self):
+        """
+        The cell localizer (an :class:`~mupif.octree.Octree` of cell indices), built on first use. The cells' boxes
+        are computed from the connectivity read in chunks (see :meth:`_cellBBoxes`), not cell by cell from the file, and
+        each chunk is inserted at once (:meth:`mupif.octree.Octree.insertArrays`).
+
+        :rtype: mupif.octree.Octree
+        """
+        if self._cellOctree: return self._cellOctree
+        self._ensureData()
+        verts=np.array(self._h5grp[self.GRP_VERTS])
+        self._cellOctree=self._emptyOctree(verts)
         chunkSize=10000
         offGrp=self._h5grp[self.GRP_CELL_OFFSETS]
+        connGrp=self._h5grp[self.GRP_CELL_CONN]
+        nCells=offGrp.shape[0]
         import tqdm
-        with tqdm.tqdm(total=offGrp.shape[0],unit=' cells',desc='octree') as pbar:
-            for chunkStart in range(0,offGrp.shape[0],chunkSize):
-                c0=offGrp[chunkStart]
-                c1=(offGrp[chunkStart+chunkSize] if offGrp.shape[0]>chunkStart+chunkSize else None)
-                dta=np.array(self._h5grp[self.GRP_CELL_CONN][c0:c1])
-                self._cellOctree.insertCellArrayChunk(verts,dta,chunkStart,mesh=self)
-                pbar.update(dta.shape[0])
-        assert c1 is None # the last chunk must take the rest of the array
+        with tqdm.tqdm(total=nCells,unit=' cells',desc='octree') as pbar:
+            for chunkStart in range(0,nCells,chunkSize):
+                offsets=np.array(offGrp[chunkStart:chunkStart+chunkSize])
+                c0=offsets[0]
+                # the chunk's connectivity ends where the next chunk starts (or at the end of the array)
+                c1=(offGrp[chunkStart+chunkSize] if nCells>chunkStart+chunkSize else None)
+                mn,mx=self._cellBBoxes(verts,np.array(connGrp[c0:c1]),offsets-c0)
+                self._cellOctree.insertArrays(np.arange(chunkStart,chunkStart+len(offsets)),mn,mx)
+                pbar.update(len(offsets))
         return self._cellOctree
 
     @staticmethod
@@ -136,8 +202,15 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
 
 
     def appendVertices(self, coords: np.ndarray):
+        """
+        Append vertices to the mesh (in its group :attr:`h5group` of the file). The localizers built so far are
+        dropped (rebuilt on next use).
+
+        :param numpy.ndarray coords: coordinates, one vertex per row of :attr:`dim` numbers
+        """
         self._ensureData()
-        return self.appendVertices_static(self._h5obj,self.dim,coords)
+        self._setDirty()
+        return self.appendVertices_static(self._h5grp,self.dim,coords)
         
     @staticmethod
     def appendVertices_static(h5grp, dim: int, coords: np.ndarray):
@@ -150,7 +223,15 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         h5grp[HeavyUnstructuredMesh.GRP_VERTS][l0:l1]=coords
 
     def appendCells(self,types,conn):
+        """
+        Append cells to the mesh (in its group :attr:`h5group` of the file). The localizers built so far are
+        dropped (rebuilt on next use).
+
+        :param types: cell geometry types (:class:`mupif.cellgeometrytype.CGT`), one per cell
+        :param conn: vertex numbers of each cell
+        """
         self._ensureData()
+        self._setDirty()
         return self.appendCells_static(self._h5grp,types,conn)
 
     @staticmethod
@@ -211,7 +292,6 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         fieldXmls=[]
         for field in fields:
             if id(field.mesh)!=id(self): raise ValueError('Field does not have this underlying mesh.')
-            name=field.getFieldIDName()
             xdmfH5path=os.path.relpath(os.path.abspath(field.quantity.dataset.file.filename),os.path.dirname(os.path.abspath(xdmf)))
             center={FieldType.FT_vertexBased:'Node',FieldType.FT_cellBased:'Cell'}[field.fieldType]
             attType={ValueType.Scalar:'Scalar',ValueType.Vector:'Vector',ValueType.Tensor:'Tensor'}[field.valueType]
@@ -273,21 +353,19 @@ class HeavyUnstructuredMesh(HeavyDataBase,Mesh):
         >>>     # write XDMF (can be opened in Paraview)
         >>>     t3.writeXDMF(xdmf='/tmp/t3.xdmf',fields=[pressure,velocity])
 
-
+        :param dtype: type of the stored values; double precision (``'f8'``) by default, as the XDMF written by
+            :meth:`writeXDMF` declares
         '''
         n=(self.getNumberOfVertices() if fieldType==FieldType.FT_vertexBased else self.getNumberOfCells())
         if valueType.getNumberOfComponents()==1: shape=(n,)
         else: shape=(n,valueType.getNumberOfComponents())
-        kw=dict(chunks=True,compression='gzip',compression_opts=9)
+        kw=dict(chunks=True,compression='gzip',compression_opts=9,dtype=dtype)
         if not h5path:
-            # ---- Fix for new version of h5py -----------------
-            if 'dtype' not in kw and 'data' not in kw:
-                kw['dtype'] = 'f4'
-            # ---------------------------------------------------
             ds=self._h5grp.create_dataset(self.GRP_FIELDS+'/'+fieldID.name,shape=shape,**kw)
             hq=Hdf5RefQuantity(dataset=ds,unit=unit)
         else:
-            hq=Hdf5OwningRefQuantity(mode=h5mode,h5path=h5path,h5loc=self.GRP_FIELDS+'/'+fieldID.name,unit=unit)
+            # the unit is stored with the dataset, which does not exist before allocateDataset
+            hq=Hdf5OwningRefQuantity(mode=h5mode,h5path=h5path,h5loc=self.GRP_FIELDS+'/'+fieldID.name)
             hq.allocateDataset(shape=shape,unit=unit,**kw)
         hq.dataset.attrs['fieldType']=fieldType.name
         hq.dataset.attrs['valueType']=valueType.name

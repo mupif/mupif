@@ -15,6 +15,13 @@ Clone the repository and install it in editable mode with the pinned dependencie
    pip install -r requirements.txt
    pip install -e .
 
+Dependencies are declared in ``pyproject.toml``: ``dependencies`` lists the packages mupif imports,
+the extras ``vtk``, ``numexpr``, ``test`` and ``docs`` the optional ones. ``requirements.txt`` pins
+the versions CI, the Dockerfile and readthedocs install, of exactly the packages of
+``dependencies`` and the ``test`` and ``docs`` extras: ``mupif/tests/test_packaging.py`` fails when
+the two files differ, so a new import means a line in both. The version is ``__version__`` in
+``mupif/__init__.py``; this manual reads it from there.
+
 Tests
 ------
 
@@ -24,10 +31,12 @@ Tests
 * Examples: ``python examples/runex.py`` runs all examples, ``python examples/runex.py 15 16`` the
   examples skipped by default (they need pixi or Apptainer).
 
-The continuous integration (GitHub Actions, ``.github/workflows/mupif.yml``) runs flake8, the unit
-tests and the examples on Linux with Python 3.11, 3.12 and 3.13 and on Windows with Python 3.11,
-and a distributed example in Docker containers joined by a WireGuard VPN
-(``tools/vpn/wireguard``, see its README).
+The continuous integration (GitHub Actions, ``.github/workflows/mupif.yml``) runs flake8 (syntax
+errors, undefined names, unused variables, bare ``except``), the unit tests and the examples on
+Linux with Python 3.11, 3.12 and 3.13 and on Windows with Python 3.11; it builds the wheel and
+installs it into a clean environment (job ``package``), and runs a distributed example in Docker
+containers joined by a WireGuard VPN (``tools/vpn/wireguard``, see its README; the keys are
+generated for each run).
 
 Documentation
 --------------

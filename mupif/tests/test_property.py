@@ -83,7 +83,19 @@ class TemporalProperty_TestCase(unittest.TestCase):
         self.assertEqual(self.tp.evaluate(time=3500*mp.U.ms).quantity,35*mp.U['m/s'])
         self.assertTrue(np.all(self.tpVec.evaluate(time=1*mp.U.s).quantity==[10,1,.1]*mp.U['m/s']))
         self.assertRaises(ValueError,lambda: self.tp.evaluate(time=0*mp.U.s)) # out of range
-        pass
+        # the range in the message is the whole range (it used to end at the second time)
+        with self.assertRaisesRegex(ValueError,'1.0 s..5.0 s'):
+            self.tp.evaluate(time=6*mp.U.s)
+    def test_evaluate_tensor(self):
+        # values with more than one dimension (each time a 2×2 tensor) raised UnboundLocalError
+        tp=mp.TemporalProperty(times=[0.,1.]*mp.U.s,quantity=np.arange(8.).reshape(2,2,2)*mp.U.m,valueType=ValueType.Tensor,propID=DataID.PID_Concentration)
+        q=tp.evaluate(time=.5*mp.U.s).quantity
+        self.assertEqual(q.unit,mp.U.m)
+        np.testing.assert_array_equal(q.value,[[2.,3.],[4.,5.]])
+    def test_metadata_type(self):
+        self.assertEqual(self.tp.getMetadata('Type'),'mupif.TemporalProperty')
+        tp=mp.TemporalProperty(times=[0.,1.]*mp.U.s,quantity=[1.,2.]*mp.U.m,valueType=ValueType.Scalar,propID=DataID.PID_Concentration,metadata={'Type':'mupif.Property'})
+        self.assertEqual(tp.getMetadata('Type'),'mupif.Property')
 
 
 class String_TestCase(unittest.TestCase):
@@ -119,6 +131,7 @@ class DbRec_TestCase(unittest.TestCase):
             p1=mp.DbDictable.from_db_dict(p.to_db_dict())
             self.assertEqual(str(p),str(p1))
             p2=mp.DbDictable.from_db_dict(p.to_db_dict(dialect='edm'),dialect='edm')
+            self.assertEqual(str(p),str(p2))
             # mixing dialects fails
             self.assertRaises(KeyError,lambda: mp.DbDictable.from_db_dict(p.to_db_dict(dialect='edm')))
 

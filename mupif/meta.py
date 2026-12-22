@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import re
 import pydantic
 from pydantic import Field, BeforeValidator
 from typing import Optional, Any, Literal, Union, List, Literal, Annotated, Union
@@ -37,24 +38,27 @@ type_ids = []
 type_ids.extend(prefix+s for s in list(map(str, DataID)))
 
 
-class BaseMeta(baredata.BareData,extra='allow'):
-    '''Base empty class for metadata, allowing any extra fields.
+class BaseMeta(baredata.BareData,extra='allow',validate_assignment=True):
+    '''
+    Base empty class for metadata, allowing any extra fields. Assignments are validated (they used to be stored as
+    given).
     '''
     # dictiontary interface is transitional for backwards compatibility, and will be removed at some point.
-    def __contains__(self, x: str) -> bool: return x in self.__class__.model_fields
+    # Keys not declared (extras) are keys too: they used to be invisible to "in" and get().
+    def __contains__(self, x: str) -> bool: return x in self.__class__.model_fields or x in (self.model_extra or {})
     def __getitem__(self, x: str) -> Any:
         try: return getattr(self,x)
         except AttributeError as a:
             raise KeyError() from a
     def __setitem__(self, key: str, value: Any) -> None: setattr(self,key,value)
-    def get(self, attr, default): return (self[attr] if attr in self else default)
+    def get(self, attr, default=None): return (self[attr] if attr in self else default)
 
 # allows setting an optional field from dictionary
 # pydantic validation creates the correct instance type as necessary
 
 @pydantic.validate_call
 def _setOptionalField(obj: Any, field: str, kw: Any):
-    if getattr(obj,field) is not None: raise RuntimeError('{obj}.{field}: must be None ({obj.field=})')
+    if getattr(obj,field) is not None: raise RuntimeError(f'{obj}.{field}: must be None (it is {getattr(obj, field)!r})')
     model_fields=type(obj).model_fields
     if field in model_fields:
         # dump to dict so that we can re-validate using the class prescribed in the model
@@ -135,10 +139,44 @@ class ExecutionMeta(BaseMeta):
     Progress: float = Field(-1,description='Floating progress in range 0…1; may be set by the workflow, but is not mandatory. Ignored if negative.')
     Date_time_start: str = Field('',description='Automatically set in Workflow')
     Date_time_end: str = Field('',description='Automatically set in Workflow')
-    Timeout: int = Field(0,description='Maximum runtime in seconds; unlimited if non-positive')
+    Timeout: int = Field(0,description='Deprecated: use Timeout at the top level of the metadata (a declaration of the model or workflow, not runtime state); read only if that is not set, see effectiveTimeout.')
     Username: str = Field('',description='Automatically set in Model and Workflow')
     Hostname: str = Field('',description='Automatically set in Model and Workflow')
     ExecutionProfileIndex: int = -1
+
+
+def effectiveTimeout(md) -> int:
+    '''
+    The maximum run time (seconds) declared by metadata *md*: ``Timeout`` (top level) if positive, else the
+    deprecated ``Execution.Timeout`` (with a :class:`DeprecationWarning`), else 0 (no limit).
+
+    The schema used to declare only ``Execution.Timeout``, while the model server and MuPIF DB read ``Timeout``: a
+    workflow following the schema got no timeout.
+
+    :param md: metadata (a dictionary or :class:`BaseMeta`)
+    :rtype: int
+    '''
+    if isinstance(md, pydantic.BaseModel): md = md.model_dump()
+    top = md.get('Timeout') or 0
+    if top > 0: return int(top)
+    ex = (md.get('Execution') or {}).get('Timeout') or 0
+    if ex > 0:
+        import warnings
+        warnings.warn('Execution.Timeout is deprecated: declare Timeout at the top level of the metadata', DeprecationWarning, stacklevel=2)
+        return int(ex)
+    return 0
+
+
+#: grammar of ``EDMPath`` (:attr:`IOMeta.EDMPath`): ``root(.attribute([index])?)+``; group ``root`` is the root name.
+#: Attributes and indices as parsed by MuPIF DB (``mupifDB.api.edm.dms3._parse_path``), without its multi-indices, slices and filters.
+EDMPATH_RE = re.compile(r'(?P<root>[A-Za-z_][A-Za-z0-9_]*)(\.[A-Za-z_][A-Za-z0-9_]*(\[[+-]?[0-9]+\])?)+')
+
+
+#: IO types (also as items of a DataList) with a physical value, whose ``Units`` must be a unit
+UNIT_TYPES = ('mupif.Property', 'mupif.TemporalProperty', 'mupif.Field', 'mupif.TemporalField', 'mupif.Function')
+
+#: IO types (also as items of a DataList) which are not mapped to the Digital Twin: stored with the execution
+UNMAPPED_TYPES = ('mupif.Field', 'mupif.TemporalField', 'mupif.HeavyStruct')
 
 
 class IOMeta(BaseMeta):
@@ -161,6 +199,7 @@ class IOMeta(BaseMeta):
         'mupif.DataList[mupif.String]',
         'mupif.DataList[mupif.ParticleSet]',
         'mupif.DataList[mupif.GrainState]',
+        'mupif.DataList[mupif.Function]',
         'mupif.DataList[mupif.PiecewiseLinFunction]'
     ]
     Type_ID: Optional[DataID]
@@ -175,32 +214,56 @@ class IOMeta(BaseMeta):
 
     @pydantic.field_validator('EDMPath')
     @classmethod
-    def _edmPath_root(cls, v):
-        '''``EDMPath`` must start with the name of a root and a dot, followed by the path from the root.'''
+    def _edmPath_grammar(cls, v):
+        '''
+        ``EDMPath`` (:data:`EDMPATH_RE`) is the name of a root, a dot and the path from the root in dot notation,
+        addressing one value: attributes, each with at most one integer index (``segments[0]``, ``segments[-1]``).
+        Several indices, slices and filters select lists, which an input or output cannot be mapped to (use an
+        ``EDMList`` root instead). Whether the root exists is checked by :class:`WorkflowMeta`.
+        '''
         if v is None: return v
-        root, dot, rest = v.partition('.')
-        if not root.isidentifier() or not rest: raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root> (e.g. "BS_in.bridge.length").')
+        if not EDMPATH_RE.fullmatch(v):
+            raise ValueError(f'EDMPath "{v}" must be <root name>.<path from the root>, each attribute with at most one integer index '
+                             f'(e.g. "BS_in.bridge.segments[0].length"); several indices, slices and filters are not supported.')
         return v
 
     @pydantic.model_validator(mode='after')
+    def _units_parse(self):
+        '''
+        ``Units`` of physical values (:data:`UNIT_TYPES`, also in DataLists) must parse as a unit (astropy, with the
+        names of :mod:`mupif.units`, e.g. ``degC``); ``''`` is dimensionless. Other types have no unit: not checked.
+        '''
+        if self.Units is None: return self
+        item = self.Type[len('mupif.DataList['):-1] if self.Type.startswith('mupif.DataList[') else self.Type
+        if item in UNIT_TYPES:
+            from . import units  # the mupif unit names (degC, none, ...)
+            try: units.Unit(self.Units)
+            except Exception as e: raise ValueError(f'Units "{self.Units}" of {self.Name or "(unnamed)"} ({self.Type}) is not a unit: {e}') from None
+        return self
+
+    @pydantic.model_validator(mode='after')
     def _require_valueType_for_some(self):
+        '''Physical values (:data:`UNIT_TYPES`, also in DataLists) need a ValueType. (This was an assert, removed by
+        ``python -O``.)'''
         valueTypeRequired=['mupif.Property','mupif.TemporalProperty','mupif.Field','mupif.TemporalField','mupif.Function']
-        if self.Type in valueTypeRequired+['mupif.DataList['+t+']' for t in valueTypeRequired]:
-            assert self.ValueType != ''
+        if self.Type in valueTypeRequired+['mupif.DataList['+t+']' for t in valueTypeRequired] and self.ValueType == '':
+            raise ValueError(f'{self.Name or "(unnamed)"} ({self.Type}) needs a ValueType.')
         return self
 
     @pydantic.model_validator(mode='before')
     @classmethod
     def _convert_type_id_to_value(cls, values):
-        if values is None: return # for pydantic models
-        from rich.pretty import pprint
-        # pprint(('BEGIN convert_type_id_to_value',cls,values))
+        '''
+        ``Type_ID`` (or ``TypeID``) may be given as the name of a :class:`~mupif.dataid.DataID`, with or without
+        ``mupif.DataID.``/``DataID.``. An unknown name is a validation error (it was a KeyError); the caller's
+        dictionary is not changed (it used to get the DataID written into it).
+        '''
+        if not isinstance(values, dict): return values # e.g. a model instance
         tid = values.get('Type_ID',values.get('TypeID'))
-        if isinstance(tid, str):
-            if tid.startswith(prefix:='mupif.DataID.'): tid = tid[len(prefix):]
-            if tid.startswith(prefix:='DataID.'): tid = tid[len(prefix):]
-            values['Type_ID'] = DataID[tid]
-        # pprint(('END convert_type_id_to_value',cls,values))
+        if isinstance(tid, str) and not isinstance(tid, DataID):
+            name = tid.removeprefix('mupif.DataID.').removeprefix('DataID.')
+            if name not in DataID.__members__: raise ValueError(f'Type_ID "{tid}" is not a mupif.DataID.')
+            values = dict(values, Type_ID=DataID[name])
         return values
 
 
@@ -290,7 +353,12 @@ class EDMMappingMeta(BaseMeta):
     ``createNew`` is an output root, created by each execution; the others are input roots, whose
     entities the user chooses for each execution. See the chapter "Digital twins and simulations" of
     the manual.
+
+    Unlike other metadata, unknown keys are refused: a misspelt key (``createfrom``) used to be accepted and
+    ignored, which silently made an output root an input root.
     '''
+    model_config = pydantic.ConfigDict(extra='forbid')
+
     Name: str = Field(description='Name of the root, the first element of EDMPath of inputs and outputs.')
     EDMEntity: str = Field(description='Entity type of the root (a type of the EDM schema).')
     DBName: str = Field(description='EDM database in which the root entities are stored.')
@@ -310,15 +378,68 @@ class WorkflowMeta(ModelWorkflowCommonMeta):
     EDMMapping: List[EDMMappingMeta] = Field([], description='Root entities of the Digital Twin the workflow works with (see EDMPath of inputs and outputs).')
 
     @pydantic.model_validator(mode='after')
-    def _edmMapping_names(self):
-        '''Root names are unique, and ``createFrom`` names another root.'''
+    def _edmMapping_rules(self):
+        '''
+        The rules of the mapping to the Digital Twin (chapter "Digital twins and simulations" of the manual); all
+        broken rules are reported at once, each in its own line:
+
+        * root names are unique;
+        * ``createFrom`` names another root, which is an input root (outputs cannot be cloned before they exist);
+        * the root of every ``EDMPath`` is in ``EDMMapping``;
+        * an input or output mapped to an ``EDMList`` root is a ``mupif.DataList``, and a mapped ``mupif.DataList``
+          is on an ``EDMList`` root;
+        * inputs are not mapped to output roots (``createFrom``/``createNew``: created after the workflow ran);
+        * fields and heavy structures (also in DataLists) are not mapped (they are stored with the execution).
+        '''
         names = [m.Name for m in self.EDMMapping]
         if (dup := {n for n in names if names.count(n) > 1}): raise ValueError(f'EDMMapping: duplicate root names {", ".join(sorted(dup))}.')
+        roots = {m.Name: m for m in self.EDMMapping}
+        isOutputRoot = lambda m: m.createFrom is not None or m.createNew is not None
+        errors = []
         for m in self.EDMMapping:
-            if m.createFrom is not None and (m.createFrom not in names or m.createFrom == m.Name):
-                raise ValueError(f'EDMMapping {m.Name}: createFrom must name another root (not "{m.createFrom}").')
+            if m.createFrom is None: continue
+            if m.createFrom not in names or m.createFrom == m.Name:
+                errors.append(f'EDMMapping {m.Name}: createFrom must name another root (not "{m.createFrom}").')
+            elif isOutputRoot(roots[m.createFrom]):
+                errors.append(f'EDMMapping {m.Name}: createFrom must name an input root; "{m.createFrom}" is an output root (created by the execution).')
+        for kind, ios in (('input', self.Inputs), ('output', self.Outputs)):
+            for io in ios:
+                if io.EDMPath is None: continue
+                what = f'{kind} {io.Name or "(unnamed)"} (EDMPath "{io.EDMPath}")'
+                isList = io.Type.startswith('mupif.DataList[')
+                item = io.Type[len('mupif.DataList['):-1] if isList else io.Type
+                if item in UNMAPPED_TYPES:
+                    errors.append(f'{what}: {io.Type} cannot be mapped to the twin (fields and heavy structures are stored with the execution).')
+                rootName = EDMPATH_RE.fullmatch(io.EDMPath).group('root')
+                root = roots.get(rootName)
+                if root is None:
+                    errors.append(f'{what}: root "{rootName}" is not in EDMMapping (roots: {", ".join(names) or "none"}).')
+                    continue
+                if root.EDMList and not isList:
+                    errors.append(f'{what}: an {kind} on the EDMList root "{rootName}" must be a mupif.DataList (not {io.Type}).')
+                if isList and not root.EDMList:
+                    errors.append(f'{what}: a mupif.DataList {kind} must be on an EDMList root; root "{rootName}" is not an EDMList root.')
+                if kind == 'input' and isOutputRoot(root):
+                    errors.append(f'{what}: an input cannot be on the output root "{rootName}" (created by the execution, after the workflow ran).')
+        if errors: raise ValueError('\n'.join(errors))
         return self
 
+
+
+def publishedSchemas() -> dict[str, str]:
+    '''
+    The JSON schemas published with the documentation (``doc/source/_static/schema``; ``doc/source/conf.py`` writes
+    them at every build, readthedocs serves them at a known URL): file name -> content.
+
+    The copies tracked in git are compared with these by ``mupif/tests/test_schemas.py``; they used to be stale (no
+    EDMMapping, no EDMPath), although the manual points to them.
+    '''
+    import json
+    from . import heavystruct
+    dump = lambda schema: json.dumps(schema, indent=1) + '\n'
+    return {'ModelMeta.json': dump(ModelMeta.model_json_schema()),
+            'WorkflowMeta.json': dump(WorkflowMeta.model_json_schema()),
+            'HeavyStruct.json': dump(heavystruct.HeavyStructSchemaModel)}
 
 
 #ModelMeta_JSONSchema=ModelMeta.schema_json()

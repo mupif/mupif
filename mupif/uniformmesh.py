@@ -29,8 +29,15 @@ import pydantic
 
 @Pyro5.api.expose
 class UniformRectilinearMesh(Mesh,HeavyConvertible):
-    origin:  typing.Any=pydantic.Field(default_factory=lambda: np.array([1,1,1]))
-    spacing: typing.Any=pydantic.Field(default_factory=lambda: np.array([1,1,1]))
+    """
+    Regular grid of :attr:`dims` vertices (2 or 3 numbers) starting at :attr:`origin`, with the given
+    :attr:`spacing`; its cells are quads (2D) or bricks (3D). Coordinates are stored in double precision.
+    """
+    #: coordinates of the first vertex
+    origin:  typing.Any=pydantic.Field(default_factory=lambda: np.array([0.,0.,0.]))
+    #: distance of neighbouring vertices along each axis
+    spacing: typing.Any=pydantic.Field(default_factory=lambda: np.array([1.,1.,1.]))
+    #: number of vertices along each axis
     dims: typing.Any = None
     h5path: typing.Optional[str]=None
     h5group: typing.Optional[str]=None
@@ -50,7 +57,7 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
     @pydantic.model_validator(mode='before')
     @classmethod
     def convert_to_np_array(cls,vals):
-        for f,dtype in [('origin','f'),('spacing','f'),('dims','i')]:
+        for f,dtype in [('origin','f8'),('spacing','f8'),('dims','i')]:
             if f in vals: vals[f]=np.array(vals[f],dtype=dtype)
         return vals
 
@@ -62,9 +69,22 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
         # assert self.dims.shape==(3,)
         return vertex.Vertex(number=i,coords=tuple(self.origin+self.i2ijk(i)*self.spacing))
     def box_xyz2ijk(self,xyz0,xyz1):
+        """
+        Indices of the cells touching the box from *xyz0* to *xyz1*, including the cells of whose boundary the box
+        touches only. A point on the upper boundary of the grid gives the last cell along that axis.
+
+        :param xyz0: lower corner of the box
+        :param xyz1: upper corner of the box
+        :return: cell indices (empty if the box is outside the grid)
+        :rtype: list of int
+        """
         dims_1=self.dims-np.ones_like(self.dims)
-        ijk0=np.max([np.floor(np.divide(np.array(xyz0)-self.origin,self.spacing)).astype('int'),np.zeros_like(self.dims,dtype='int')],axis=0)
-        ijk1=np.min([np.floor(np.divide(np.array(xyz1)-self.origin,self.spacing)+np.ones_like(self.dims)).astype('int'),dims_1],axis=0)
+        lo=np.divide(np.array(xyz0)-self.origin,self.spacing)
+        hi=np.divide(np.array(xyz1)-self.origin,self.spacing)
+        if (hi<0).any() or (lo>dims_1).any(): return []
+        # lowest cell: the one starting at or below xyz0, but at most the last one (xyz0 on the upper boundary)
+        ijk0=np.clip(np.floor(lo).astype('int'),0,dims_1-1)
+        ijk1=np.min([np.floor(hi).astype('int')+1,dims_1],axis=0)
         ret=[]
         if self.is3d():
             for i in range(ijk0[0],ijk1[0]):
@@ -75,7 +95,7 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
         else:
             for i in range(ijk0[0],ijk1[0]):
                 for j in range(ijk0[1],ijk1[1]):
-                    ret.append(I:=self.ijk2i((i,j),shrink=1))
+                    ret.append(self.ijk2i((i,j),shrink=1))
         #print(f'{self.origin=} {self.spacing=} {self.dims=} {xyz0=} {xyz1=} {ijk0=} {ijk1=} {ret=}')
         return ret
     def i2ijk(self,i,shrink=0):
@@ -148,7 +168,6 @@ class UniformRectilinearMesh(Mesh,HeavyConvertible):
             for s in subs: ret.append(s)
             return ret
         do3d=(self.is3d() or as3d)
-        base=f'{xdmfH5path}:{self.h5group}'
         def arr2str(arr,extra):
             if len(arr)==2 and as3d: arr=np.hstack((arr,[extra]))
             return np.array2string(arr[::-1],separator=' ')[1:-1].strip()

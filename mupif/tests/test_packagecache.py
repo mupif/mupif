@@ -122,3 +122,131 @@ def test_prune_lru_keeps_in_use(tmp_path, registry):
     assert cache.prune(keep=[b.digest]) == [a.digest]
     assert not cache.isReady(a) and cache.isReady(b)
     assert PackageCache(tmp_path / 'cache2').prune() == []  # no limit: never prunes
+
+
+def test_interrupted_prune_leaves_no_broken_ready_entry(tmp_path, registry, monkeypatch):
+    '''
+    A prune interrupted while deleting (a crash, a full disk) never leaves an entry marked ready with part of its files
+    gone: the entry is renamed away first, and the next request builds it again. The old prune deleted in place, so
+    an interrupted prune left "ready" with the package half deleted, and every later job failed. Leftovers are removed
+    when the cache is opened again.
+    '''
+    import shutil
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    cache.get(ref, c.download, c.prepare)
+    realRmtree = shutil.rmtree
+
+    def interrupted(path, *a, **kw):
+        # deletes the package files, then "crashes" before the rest
+        realRmtree(os.path.join(path, 'package'))
+        raise KeyboardInterrupt('crash while pruning')
+    monkeypatch.setattr(packagecache.shutil, 'rmtree', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cache.prune()
+    monkeypatch.setattr(packagecache.shutil, 'rmtree', realRmtree)
+    assert not cache.isReady(ref) and ref.digest not in cache.readyPackages()
+    p = cache.get(ref, c.download, c.prepare)
+    assert (p / 'mymodel' / 'model.py').exists() and c.downloads == 2
+    # the half-deleted rest is removed when the cache is opened again; so is the lock file of a pruned entry
+    assert any(e.name.startswith('.trash-') for e in cache.directory.iterdir())
+    PackageCache(tmp_path / 'cache')
+    assert not any(e.name.startswith('.trash-') for e in cache.directory.iterdir())
+    cache.prune()
+    assert sorted(e.name for e in cache.directory.iterdir()) == []
+
+
+def test_ready_written_atomically(tmp_path, registry, monkeypatch):
+    'The ready file is written under another name and renamed: a crash while writing it leaves the entry not ready.'
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache')
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    realReplace = os.replace
+    monkeypatch.setattr(packagecache.os, 'replace', lambda *a: (_ for _ in ()).throw(KeyboardInterrupt('crash')))
+    with pytest.raises(KeyboardInterrupt):
+        cache.get(ref, c.download, c.prepare)
+    monkeypatch.setattr(packagecache.os, 'replace', realReplace)
+    assert not cache.isReady(ref)
+    assert cache.get(ref, c.download, c.prepare) and cache.isReady(ref) and cache.readyPackages() == {ref.digest: 'my-model@1'}
+
+
+def test_package_in_use_not_pruned(tmp_path, registry):
+    '''
+    A package held in use (acquire: by a job, from the moment it is got) is not removed by a prune of this cache object
+    nor of another one on the same directory (another server process); released, it is. prune used to know only the
+    packages its caller listed, so another process sharing the cache, or a prune between getting a package and
+    registering its job, deleted a package in use.
+    '''
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    other = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    from mupif import packagecache
+    flock = packagecache.fcntl is not None  # without flock (Windows), only this cache object knows the package is held
+    path, use = cache.acquire(ref, c.download, c.prepare)
+    assert path == cache.packageDir(ref) and (use.fileno() >= 0) == flock
+    assert cache.prune() == [] and cache.isReady(ref)
+    if flock:
+        assert other.prune() == [] and cache.isReady(ref)
+    use.close()
+    use.close()  # idempotent
+    assert (other if flock else cache).prune() == [ref.digest] and not cache.isReady(ref)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='inter-process locks need flock')
+def test_package_held_by_another_process(tmp_path, registry):
+    'A package held by another process (a job which inherited the descriptor) survives prunes until that process ends.'
+    import subprocess, sys
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    path, use = cache.acquire(ref, c.download, c.prepare)
+    job = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], pass_fds=[use.fileno()])
+    try:
+        use.close()  # the server's copy closed: the job holds the package alone
+        assert cache.prune() == [] and cache.isReady(ref)
+    finally:
+        job.kill()
+        job.wait()
+    assert cache.prune() == [ref.digest]
+
+
+@pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='permissions (root ignores them)')
+def test_package_tree_read_only(tmp_path, registry):
+    '''
+    Once prepared, the package files are read-only (the installed environment, .pixi, is not): a job writing into a
+    cached package (its own or another one) fails instead of changing what later jobs run under the same digest. (Jobs
+    run as the server's user, who could make them writable again: a guard against mistakes, not an isolation.) Prune
+    still removes the entry.
+    '''
+    cache = PackageCache(tmp_path / 'cache', maxBytes=0)
+    c = Counting(registry)
+    ref = registry.resolve('my-model')
+    p = cache.get(ref, c.download, c.prepare)
+    with pytest.raises(PermissionError):
+        open(p / 'mymodel' / 'model.py', 'a')
+    with pytest.raises(PermissionError):
+        (p / 'mymodel' / 'evil.py').write_text('x')
+    with pytest.raises(PermissionError):
+        (p / 'new.py').write_text('x')
+    (p / '.pixi' / 'state').write_text('the environment stays writable')
+    assert cache.prune() == [ref.digest] and not (tmp_path / 'cache' / ref.digest[7:]).exists()
+
+
+def test_entry_sizes_cached(tmp_path, registry, monkeypatch):
+    'The size of an entry is computed once (an entry does not change once ready): a prune used to walk every installed environment.'
+    from mupif import packagecache
+    cache = PackageCache(tmp_path / 'cache', maxBytes=10**12)
+    c = Counting(registry)
+    cache.get(registry.resolve('my-model'), c.download, c.prepare)
+    cache.get(registry.resolve('other'), c.download, c.prepare)
+    walked = []
+    real = packagecache._dirSize
+    monkeypatch.setattr(packagecache, '_dirSize', lambda p: walked.append(p) or real(p))
+    assert cache.prune() == [] and cache.prune() == []
+    assert len(walked) <= 2
+    walked.clear()
+    assert PackageCache(tmp_path / 'cache', maxBytes=10**12).prune() == [] and walked == []  # kept with the entry

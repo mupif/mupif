@@ -92,7 +92,7 @@ def runEx(ex):
         log.info(f'Running {args} in {exDir}')
         ret=subprocess.run(args,cwd=exDir,env=env|{'MUPIF_LOG_PROCESSNAME':f'EX-{ex.num}/0'},bufsize=0).returncode
         return ret
-    except:
+    except Exception:
         log.exception(f'Exception running example {ex.num}')
         return -1
     finally:

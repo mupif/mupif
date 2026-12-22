@@ -70,6 +70,15 @@ class PyroFile_TestCase(unittest.TestCase):
         f=open(cls.A,'wb')
         f.write(cls.Adata)
         f.close()
+    @classmethod
+    def tearDownClass(cls):
+        # the tests leave PyroFiles registered in the shared daemon, with their files open: close them, then remove
+        # the directory (Windows cannot remove an open file: the cleanup at exit failed with PermissionError)
+        import gc
+        for obj in list(cls.daemon.objectsById.values()):
+            if isinstance(obj,mp.PyroFile): obj.close()
+        gc.collect()
+        cls.tmpdir.cleanup()
     def test_pyroFile_local(self):
         'Fetch PyroFile content directly'
         C=self.__class__
@@ -200,3 +209,14 @@ class MupifObject_TestCase(unittest.TestCase):
         pro2=pro1.getPyroProxyAsReturnValue(uri)
         self.assertEqual(pro2.strValue().getValue(),'foobar')
 
+
+
+def test_getIPfromUri():
+    # IPv6 addresses (in brackets) were not matched
+    import mupif.pyroutil as pu
+    assert pu.getIPfromUri('PYRO:obj_1@127.0.0.1:5555') == '127.0.0.1'
+    assert pu.getIPfromUri('PYRO:obj_1@[::1]:5555') == '::1'
+    assert pu.getIPfromUri('PYRO:obj_1@[fd00:1::5]:5555') == 'fd00:1::5'
+    assert pu.getIPfromUri('PYRO:obj_1@host-a.example:5555') == 'host-a.example'
+    assert pu.getIPfromUri('PYRO:obj_1@./u:/tmp/sock') is None
+    assert pu.getIPfromUri('garbage') is None

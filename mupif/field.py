@@ -82,6 +82,58 @@ class FieldMeta(meta.BaseMeta):
     ValueType: Optional[str]=None
 
 @Pyro5.api.expose
+def hdf5WriteUnitTime(grp, unit, time):
+    '''
+    Store the unit and the time of a field as attributes of its HDF5 group: ``unit`` (string; empty for None),
+    ``time`` (number or array) and ``timeUnit`` (string); no ``time``/``timeUnit`` for no time.
+
+    Plain values are stored, never pickles (which :func:`hdf5ReadUnitTime` would have to unpickle, running code
+    chosen by whoever wrote the file).
+
+    :param h5py.Group grp: the group
+    :param unit: unit of the field's values, or None
+    :param astropy.units.Quantity time: time of the field, or None
+    '''
+    grp.attrs['unit'] = '' if unit is None else Unit(unit).to_string()
+    for k in ('time', 'timeUnit'):
+        if k in grp.attrs: del grp.attrs[k]
+    if time is not None:
+        time = Quantity(time)
+        grp.attrs['time'] = numpy.asarray(time.value, dtype=numpy.float64)
+        grp.attrs['timeUnit'] = time.unit.to_string()
+
+
+def hdf5ReadUnitTime(grp, allowPickle=False):
+    '''
+    Read the unit and the time of a field from its HDF5 group (see :func:`hdf5WriteUnitTime`).
+
+    Files written by mupif before 2.4 store them pickled (opaque data). Unpickling runs code chosen by whoever wrote
+    the file, so such files are refused unless *allowPickle* is set (only for trusted files; re-saving such a field
+    writes the new format).
+
+    :param h5py.Group grp: the group
+    :param bool allowPickle: accept the pickled format
+    :return: (unit or None, time as Quantity or None)
+    :rtype: tuple
+    :raises ValueError: the unit or time is stored pickled, and *allowPickle* is not set
+    '''
+    a = grp.attrs
+    pickled = [k for k in ('unit', 'time') if isinstance(a.get(k), numpy.void)]
+    if pickled and not allowPickle:
+        raise ValueError(f'HDF5 group {grp.name} of {grp.file.filename}: {" and ".join(pickled)} stored pickled (written by mupif before 2.4); unpickling runs code from the file, so it is refused: load it with allowPickle=True only if the file is trusted, and save it again to convert it.')
+
+    def _unpickle(k):
+        b = a[k].tobytes()
+        return None if b == b'' else pickle.loads(b)
+
+    if 'unit' in pickled: unit = _unpickle('unit')
+    else: unit = None if (u := a.get('unit', '')) == '' else Unit(u)
+    if 'time' in pickled: time = _unpickle('time')
+    elif 'time' in a: time = Quantity(a['time'], Unit(a.get('timeUnit', '')))
+    else: time = None
+    return unit, time
+
+
 class FieldBase(mupifquantity.MupifQuantity):
     fieldID: DataID
     time: Quantity = 0*Unit('s')
@@ -143,12 +195,34 @@ class FieldBase(mupifquantity.MupifQuantity):
 
 @Pyro5.api.expose
 class AnalyticalField(FieldBase):
-    expr: str
-    dim: Annotated[int, pydantic.Field(ge=2, le=3)] = 3
+    """
+    Field given by an expression of the coordinates, evaluated by `numexpr <https://github.com/pydata/numexpr>`_
+    (an optional dependency, ``numexpr>=2.8.5``)::
 
-    def __init__(self, *, unit, **kw):
-        # quantity with null array; only the unit is relevant
-        super().__init__(quantity=np.array([])*Unit(unit), **kw)
+        f = AnalyticalField(expr='x+2*y', unit='K', dim=2, positionUnit='m', fieldID=..., valueType=...)
+        f.evaluate((1., 2.))              # 5 K
+        f.evaluate((100., 200.)*U.cm)     # 5 K
+
+    The expression uses ``x``, ``y`` (and ``z`` if :attr:`dim` is 3), each a coordinate of the positions, and
+    ``xy`` (or ``xyz``), the positions themselves.
+    """
+    #: numexpr expression of the coordinates
+    expr: str
+    #: number of coordinates (2 or 3)
+    dim: Annotated[int, pydantic.Field(ge=2, le=3)] = 3
+    #: unit of the coordinates in :attr:`expr`: positions given as quantities are converted to it; None if they
+    #: have no unit (positions with a unit are refused then)
+    positionUnit: typing.Optional[typing.Union[str, Unit]] = None
+
+    def __init__(self, *, unit=None, **kw):
+        """
+        :param unit: unit of the field's values; not given when rebuilt from :meth:`to_dict`, which gives the
+            quantity instead
+        """
+        if unit is not None:
+            # quantity with null array; only the unit is relevant
+            kw['quantity'] = np.array([])*Unit(unit)
+        super().__init__(**kw)
 
     @pydantic.validate_call
     def evaluate(
@@ -158,12 +232,25 @@ class AnalyticalField(FieldBase):
                 Quantity
             ],
             eps: float = 0.0):
+        """
+        Evaluate the expression at one position or several (one per row).
+
+        :param positions: position(s), as numbers or as a quantity (see :attr:`positionUnit`)
+        :param float eps: not used (as in :meth:`Field.evaluate`)
+        :return: value(s), in the field's unit
+        :rtype: astropy.units.Quantity
+        :raises RuntimeError: *positions* have a unit and :attr:`positionUnit` is None
+        :raises ImportError: numexpr is not installed
+        """
         if isinstance(positions, Quantity):
-            if self.mesh.unit is not None:
-                positions = positions.to(self.mesh.unit).value
+            if self.positionUnit is not None:
+                positions = positions.to(Unit(self.positionUnit)).value
             else:
-                raise RuntimeError(f'position has unit "{positions.unit}", but mesh has no unit defined.')
-        import numexpr as ne
+                raise RuntimeError(f'position has unit "{positions.unit}", but the field has no positionUnit.')
+        try:
+            import numexpr as ne
+        except ImportError as e:
+            raise ImportError('AnalyticalField needs numexpr (pip install "numexpr>=2.8.5").') from e
         loc = dict(x=positions[..., 0], y=positions[..., 1])
         if self.dim == 2:
             loc['xy'] = positions
@@ -341,47 +428,45 @@ class Field(FieldBase,HeavyConvertible):
         cells = self.mesh.getCellLocalizer().getItemsInBBox(bbox.BBox([c-eps for c in position], [c+eps for c in position]))
         # answer=None
         if len(cells):
-            # localizer in the newer version returns cell id, not the cell object, check that here
+            # the localizer returns cell indices (positions in the mesh, as the values of a cell-based field are
+            # ordered), not Cell.number, which need not start at 0
             if isinstance(next(iter(cells)), int):
-                cells = [self.mesh.getCell(ic) for ic in cells]
+                indexed = [(ic, self.mesh.getCell(ic)) for ic in cells]
+            else:
+                indexed = [(c.number, c) for c in cells]
+            cells = [c for ic, c in indexed]
+
+            def contains(icell):
+                # a degenerate cell, whose test divides by zero or solves a singular system, does not contain the
+                # point; the next cell is tried (other errors, such as a point of the wrong dimension, propagate)
+                try:
+                    return icell.containsPoint(position)
+                except (ArithmeticError, np.linalg.LinAlgError) as e:
+                    log.debug(f'Field.evaluate: cell {icell.number} skipped for {position}: {e!r}')
+                    return False
 
             if self.fieldType == FieldType.FT_vertexBased:
                 for icell in cells:
-                    try:
-                        if icell.containsPoint(position):
-                            if debug:
-                                log.debug(icell.getVertices())
-                            try:
-                                answer = icell.interpolate(position, np.vstack([self.value[i.number] for i in icell.getVertices()]))
-                            except IndexError:
-                                raise RuntimeError('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
-                                # raise
-                            return answer
-
-                    except ZeroDivisionError:
-                        log.error('ZeroDivisionError in Field.evaluate?')
-                        log.debug(icell.number)
-                        log.debug(position)
-                        icell.debug = 1
-                        log.debug(icell.containsPoint(position), icell.glob2loc(position))
-
-                # log.error('Field::evaluate - no source cell found for position %s' % str(position))
-                for icell in cells:
-                    log.debug(icell.number)
-                    log.debug(icell.containsPoint(position))
-                    log.debug(icell.glob2loc(position))
+                    if contains(icell):
+                        if debug:
+                            log.debug(icell.getVertices())
+                        try:
+                            answer = icell.interpolate(position, np.vstack([self.value[i.number] for i in icell.getVertices()]))
+                        except IndexError:
+                            raise RuntimeError('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
+                        return answer
                 raise ValueError(f'Field.evaluate: no source cell found for position {position}')
 
             else:
                 # in case of cell based fields do compute average of cell values containing point
                 # this typically happens when point is on the shared edge or vertex
                 answer = []
-                for icell in cells:
-                    if icell.containsPoint(position):
+                for ic, icell in indexed:
+                    if contains(icell):
                         if debug:
                             log.debug(icell.getVertices())
                         try:
-                            answer.append(self.value[icell.number])
+                            answer.append(self.value[ic])
                         except IndexError:
                             log.error('Field::evaluate failed, inconsistent data at cell %d' % icell.label)
                             log.error(icell.getVertices())
@@ -425,28 +510,30 @@ class Field(FieldBase,HeavyConvertible):
         """
         Merges the receiver with given field together. Both fields should be on different parts of the domain (can also overlap), but should refer to same underlying discretization, otherwise unpredictable results can occur.
 
+        The meshes are merged by :meth:`mupif.mesh.UnstructuredMesh.merge` (by labels, or concatenated if they have
+        none); where both fields have a value for the same vertex or cell, the value of *field* is kept.
+
         :param Field field: given field to merge with.
         """
-        # first merge meshes
-        mesh = copy.deepcopy(self.mesh)
-        mesh.merge(field.mesh)
-        log.debug(mesh)
-        # merge the field values
         # some type checking first
         if self.fieldType != field.fieldType:
             raise TypeError("Field::merge: fieldType of receiver and parameter is different")
         if self.unit != field.unit:
             raise ValueError('fields have different units (merge is currently not unit-aware; this limitation will be remove with astropy.units)')
+        # first merge meshes
+        mesh = copy.deepcopy(self.mesh)
+        vertexMap, cellMap = mesh.merge(field.mesh)
+        log.debug(mesh)
+        # merge the field values: the receiver's vertices and cells keep their indices
         if self.fieldType == FieldType.FT_vertexBased:
-            vv = np.zeros_like(self.value, shape=(mesh.getNumberOfVertices(), self.getRecordSize()))
-            for f in self, field:
-                for v in range(f.mesh.getNumberOfVertices()):
-                    vv[mesh.vertexLabel2Number(f.mesh.getVertex(v).label)] = f.getRecord(v)
+            n, otherMap = mesh.getNumberOfVertices(), vertexMap
         else:
-            vv = np.zeros_like(self.value, shape=(mesh.getNumberOfCells(), self.getRecordSize()))
-            for f in self, field:
-                for v in range(f.mesh.getNumberOfCells()):
-                    vv[mesh.cellLabel2Number(f.mesh.getCell(v).label)] = f.getRecord(v)
+            n, otherMap = mesh.getNumberOfCells(), cellMap
+        vv = np.zeros_like(self.value, shape=(n, self.getRecordSize()))
+        for i in range(len(self.value)):
+            vv[i] = self.getRecord(i)
+        for i, j in enumerate(otherMap):
+            vv[j] = field.getRecord(i)
 
         self.mesh = mesh
         self.quantity = Quantity(value=vv, unit=self.quantity.unit)
@@ -499,19 +586,15 @@ class Field(FieldBase,HeavyConvertible):
 
         indX = 0
         indY = 0
-        elev = 0
         if plane == 'xy':
             indX = 0
             indY = 1
-            elev = 2
         elif plane == 'xz':
             indX = 0
             indY = 2
-            elev = 1
         elif plane == 'yz':
             indX = 1
             indY = 2
-            elev = 0
         
         # find eligible vertex points and values
         vx = []
@@ -541,13 +624,6 @@ class Field(FieldBase,HeavyConvertible):
 
         # v = np.array(vertexPoints)
         # vertexValueArr = np.array(vertexValue)
-        
-        xMin = min(vx)
-        xMax = max(vx)
-        yMin = min(vy)
-        yMax = max(vy)
-        
-        # print(xMin, xMax, yMin, yMax)
         
         # Create the Triangulation; no triangles so Delaunay triangulation created.
         triang = matplotlib.tri.Triangulation(vx, vy)
@@ -691,11 +767,7 @@ class Field(FieldBase,HeavyConvertible):
             fieldGrp['mesh'] = meshLink
         fieldGrp.attrs['fieldID'] = self.fieldID.name
         fieldGrp.attrs['valueType'] = self.valueType
-        # string/bytes may not contain NULL when stored as string in HDF5
-        # see http://docs.h5py.org/en/2.3/strings.html
-        # that's why we cast to opaque type "void" and uncast using tostring before unpickling
-        fieldGrp.attrs['unit'] = numpy.void(pickle.dumps(self.getUnit(), protocol=0))
-        fieldGrp.attrs['time'] = numpy.void(pickle.dumps(self.time, protocol=0))
+        hdf5WriteUnitTime(fieldGrp, self.getUnit(), self.time)
         if self.fieldType == FieldType.FT_vertexBased:
             val = numpy.empty(shape=(self.getMesh().getNumberOfVertices(), self.getRecordSize()), dtype=numpy.float64)
             for vert in range(self.getMesh().getNumberOfVertices()):
@@ -737,7 +809,20 @@ class Field(FieldBase,HeavyConvertible):
         fieldGrp[subGrp].attrs['unit'] = str(self.getUnit())
 
     @staticmethod
-    def makeFromHdf5_groups(*, fieldGrp, meshGrp=None, meshCache=None, heavy=False, h5own=False):
+    def makeFromHdf5_groups(*, fieldGrp, meshGrp=None, meshCache=None, heavy=False, h5own=False, allowPickle=False):
+        '''
+        Restore a field from HDF5 groups written by :meth:`toHdf5Group`.
+
+        :param h5py.Group fieldGrp: group of the field
+        :param h5py.Group meshGrp: group of its mesh; None to follow the field's ``mesh`` link
+        :param dict meshCache: meshes already restored, by their HDF5 path (filled by this call)
+        :param bool heavy: refer to the values in the file instead of reading them
+        :param bool h5own: the values refer to the file by its path (the field opens it), see :class:`Hdf5OwningRefQuantity`
+        :param bool allowPickle: accept unit and time stored pickled, as written by mupif before 2.4 (see
+            :func:`hdf5ReadUnitTime`); only for trusted files
+        :return: the field
+        :rtype: Field
+        '''
         import h5py
         f=fieldGrp
         if 'vertex_values' in f:
@@ -746,14 +831,8 @@ class Field(FieldBase,HeavyConvertible):
             fieldType, valDs = FieldType.FT_cellBased, f['cell_values']
         else:
             raise ValueError("HDF5/mupif format error: unable to determine field type.")
-        fieldID, valueType, unit, time = DataID(f.attrs['fieldID']), f.attrs['valueType'], f.attrs['unit'].tobytes(), f.attrs['time'].tobytes()
-        if unit == '':
-            unit = None  # special case, handled at saving time
-        else: unit = pickle.loads(unit)
-        if time == '':
-            time = None  # special case, handled at saving time
-        else:
-            time = pickle.loads(time)
+        fieldID, valueType = DataID(f.attrs['fieldID']), f.attrs['valueType']
+        unit, time = hdf5ReadUnitTime(f, allowPickle=allowPickle)
         if meshGrp is not None:
             # creates HeavyUnstructuredMesh if that is the meshGrp storage format
             m = mesh.Mesh.makeFromHdf5group(meshGrp)
@@ -783,21 +862,27 @@ class Field(FieldBase,HeavyConvertible):
                 quantity.openData()
             else:
                 quantity = Hdf5RefQuantity(dataset=valDs)
-        return Field(mesh=m, fieldID=fieldID, quantity=quantity, time=time, valueType=valueType, fieldType=fieldType)
+        # no time stored: the field's default time
+        return Field(mesh=m, fieldID=fieldID, quantity=quantity, valueType=valueType, fieldType=fieldType, **({} if time is None else dict(time=time)))
 
     @staticmethod
-    def makeFromHdf5(*, fileName: str = None, group: str = 'component1/part1', h5group=None, indices: typing.Optional[typing.List[int]] = None, heavy=False,h5own=False):
+    def makeFromHdf5(*, fileName: str = None, group: str = 'component1/part1', h5group=None, indices: typing.Optional[typing.List[int]] = None, heavy=False,h5own=False,allowPickle=False):
         """
         Restore Fields from HDF5 file.
 
         :param str fileName: HDF5 file
         :param str group: HDF5 group the data will be read from (IOError is raised if the group does not exist).
         :return: list of new :obj:`Field` instances
-        :param h5group:
-        :param indices:
+        :param h5group: an open HDF5 group to read from, instead of *fileName*
+        :param indices: indices of the fields to read (all fields if None)
+        :param bool heavy: the values stay in the file instead of being read (see :meth:`makeFromHdf5_groups`).
+            With *fileName*, each field opens the file itself (as with *h5own*), since the file opened here is
+            closed before returning; close the fields' data (``field.quantity.closeData()``) when done.
+        :param bool h5own: see :meth:`makeFromHdf5_groups`
+        :param bool allowPickle: accept unit and time stored pickled, as in files written by mupif before 2.4;
+            unpickling runs code chosen by whoever wrote the file, so only use it for trusted files (see
+            :func:`hdf5ReadUnitTime`)
         :rtype: [Field,Field,...]
-
-        .. note:: This method has not been tested yet.
         """
         import h5py
         if fileName is not None:
@@ -805,6 +890,9 @@ class Field(FieldBase,HeavyConvertible):
                 raise ValueError('Only one of *fileName* and *h5group* may be given (not both).')
             hdf = h5py.File(fileName, 'r', libver='latest')
             grp = hdf[group]
+            # the fields must not refer to datasets of *hdf*, which is closed below
+            if heavy:
+                h5own = True
         elif h5group is not None:
             grp = h5group
         else:
@@ -822,7 +910,7 @@ class Field(FieldBase,HeavyConvertible):
         # construct all fields as mupif objects
         ret = []
         for f in fieldObjs:
-            ret.append(Field.makeFromHdf5_groups(fieldGrp=f, meshGrp=None, meshCache=meshes, heavy=heavy, h5own=h5own))
+            ret.append(Field.makeFromHdf5_groups(fieldGrp=f, meshGrp=None, meshCache=meshes, heavy=heavy, h5own=h5own, allowPickle=allowPickle))
         if fileName is not None:
             hdf.close()  # necessary for windows
         return ret
@@ -849,8 +937,6 @@ class Field(FieldBase,HeavyConvertible):
             assert f.getFieldType() in (FieldType.FT_vertexBased, FieldType.FT_cellBased)
             ptData = (f.getFieldType() == FieldType.FT_vertexBased)
             rows = (msh.getNumberOfVertices() if ptData else msh.getNumberOfCells())
-            cols = f.getRecordSize()
-            # sys.stderr.write(f'each record has {cols} components\n')
             # dta=np.ndarray((rows,cols),dtype='float32')
             dta = np.array([f.getRecord(row) for row in range(rows)])
             (point_data if ptData else cell_data)[f.getFieldIDName()] = (dta if ptData else dta.T)
@@ -877,12 +963,12 @@ class Field(FieldBase,HeavyConvertible):
                 data_id = None
                 try:
                     data_id = DataID[fname]
-                except:
+                except KeyError:
                     pass
                 if data_id is None:
                     try:
                         data_id = DataID['FID_'+fname]
-                    except:
+                    except KeyError:
                         pass
 
                 ret.append(Field(
@@ -903,6 +989,19 @@ class Field(FieldBase,HeavyConvertible):
         fieldIDs: dict[str,DataID]={}, # map field name to DataID
         time: Quantity=Quantity(value=0,unit='s'),
     ):
+        """
+        Read the fields of a VTK file: legacy (``.vtk``) or XML (``.vti``, ``.vtr``, ``.vts``, ``.vtp``, ``.vtu``).
+        Only image data (structured points, ``.vti``) are converted, to fields on a
+        :class:`~mupif.uniformmesh.UniformRectilinearMesh`; other data raise ValueError (for unstructured grids, use
+        meshio and :meth:`makeFromMeshioMesh`).
+
+        :param str filename: the file
+        :param dict units: unit of each array, by name (dimensionless if not given)
+        :param dict fieldIDs: :class:`DataID` of each array, by name; ``DataID['FID_'+name]`` if not given
+        :param time: time of the fields
+        :return: one field per point or cell array
+        :rtype: list of Field
+        """
         if not os.path.exists(filename): raise RuntimeError(f'File "{filename}" does not exist.')
         import vtk
         ext=os.path.splitext(filename)[1]
@@ -919,11 +1018,12 @@ class Field(FieldBase,HeavyConvertible):
             reader.ReadAllVectorsOn()
             reader.ReadAllTensorsOn()
             reader.ReadAllFieldsOn()
-        elif ext=='.vti': reader=vtk.vtkImageReader()
-        elif ext=='.vtp': reader=vtk.vtkPolyDataReader()
-        elif ext=='.vtr': reader=vtk.vtkRecrtilinearGridReader()
-        elif ext=='.vts': reader=vtk.vtkStructuredGridReader()
-        elif ext=='.vtu': reader=vtk.vtkUnstructuredGridReader()
+        # XML formats (the legacy readers do not read them)
+        elif ext=='.vti': reader=vtk.vtkXMLImageDataReader()
+        elif ext=='.vtp': reader=vtk.vtkXMLPolyDataReader()
+        elif ext=='.vtr': reader=vtk.vtkXMLRectilinearGridReader()
+        elif ext=='.vts': reader=vtk.vtkXMLStructuredGridReader()
+        elif ext=='.vtu': reader=vtk.vtkXMLUnstructuredGridReader()
         else: raise ValueError(f'Unhandled VTK extension "{ext}".')
         reader.SetFileName(filename)
         reader.Update()
@@ -933,7 +1033,8 @@ class Field(FieldBase,HeavyConvertible):
             try: return DataID['FID_'+name]
             except KeyError: pass
             raise RuntimeError(f'Unknown FieldID for field name "{name}" (must be passed through *fieldIDs* or found as DataID["FID_{name}"].)')
-        if isinstance(dta,vtk.vtkStructuredPoints):
+        # structured points (legacy) are image data, which the XML reader gives
+        if isinstance(dta,vtk.vtkImageData):
             lastIx=(2 if dta.GetDimensions()[2]==1 else 3)
             msh=uniformmesh.UniformRectilinearMesh(dims=dta.GetDimensions()[:lastIx],origin=dta.GetOrigin()[:lastIx],spacing=dta.GetSpacing()[:lastIx])
             ret=[]
@@ -951,7 +1052,7 @@ class Field(FieldBase,HeavyConvertible):
             return ret
         elif isinstance(dta,vtk.vtkUnstructuredGrid):
             raise ValueError('Reading UnstructuredMesh via VTK is not supported; use makeFromMeshioMesh instead.')
-        else: raise ValueError('Unhandled VTK type "{dta.__class__}".')
+        else: raise ValueError(f'Unhandled VTK type "{dta.__class__}".')
 
     def _sum(self, other, sign1, sign2):
         """

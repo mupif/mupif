@@ -172,6 +172,7 @@ class ConstantProperty(Property,DbDictable):
 
     @staticmethod
     def from_db_dict(d):
+        DbDictable._checkClassName(d, ConstantProperty)
         t = None
         if d.get('Time', None) is not None:
             t = d.get('Time') * units.U.s

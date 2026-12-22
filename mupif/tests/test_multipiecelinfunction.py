@@ -27,6 +27,14 @@ class Test_MultiPiecewiseLinFunction(unittest.TestCase):
         self.assertAlmostEqual_Quantity(self.mplf.evaluate(1.5*mp.U.m, mp.DataID.PID_Length), 16.5*mp.U.m)
         self.assertAlmostEqual_Quantity(self.mplf.evaluate(1000*mp.U.mm, mp.DataID.PID_Time), 6.*mp.U.s)
 
+    def testMetadataType(self):
+        # the default Type was stored under the key 'k'
+        self.assertEqual(self.mplf.getMetadata('Type'), 'mupif.MultiPiecewiseLinFunction')
+        self.assertFalse(self.mplf.hasMetadata('k'))
+        f = mp.PiecewiseLinFunction(x=[0., 1.]*mp.U.m, y=[1., 2.]*mp.U.s, dataID=mp.DataID.PID_Time)
+        self.assertEqual(f.getMetadata('Type'), 'mupif.Function')
+        self.assertFalse(f.hasMetadata('k'))
+
 
 # class Test_MultiPiecewiseLinFunction2(unittest.TestCase):
 #     def setUp(self):

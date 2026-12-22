@@ -33,7 +33,8 @@ Optional, depending on what you do:
   its VPN (:numref:`VPN`).
 * `pixi <https://pixi.sh>`__ and/or `Apptainer <https://apptainer.org>`__: on hosts running
   execution servers (:numref:`sect-execution-servers`).
-* ``vtk`` (``pip install vtk``): reading and writing some VTK formats.
+* The extras of the mupif package (see below): ``vtk`` (reading and writing VTK files),
+  ``numexpr`` (:obj:`~mupif.AnalyticalField`).
 * `ParaView <https://www.paraview.org/>`__: viewing fields exported to VTK / XDMF files.
 * `Docker <https://docs.docker.com/get-docker/>`__ with the compose plugin: running the demo
   infrastructure.
@@ -49,6 +50,14 @@ Install the latest version from the ``master`` branch on GitHub (re-run the comm
 
    pip install --upgrade git+https://github.com/mupif/mupif.git@master
 
+Optional features need extras, given in brackets (several separated by commas)::
+
+   pip install --upgrade "mupif[vtk,numexpr] @ git+https://github.com/mupif/mupif.git@master"
+
+The extras are ``vtk`` (VTK files: ``vtk``, ``pyvtk``), ``numexpr`` (:obj:`~mupif.AnalyticalField`),
+``test`` (what the unit tests need) and ``docs`` (building this manual); the dependencies and
+extras are declared in ``pyproject.toml``.
+
 Full source (recommended for developers)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -57,10 +66,11 @@ working copy; you also get the examples, tests and this documentation::
 
    git clone https://github.com/mupif/mupif.git
    cd mupif
-   pip install -e .
+   pip install -e ".[test]"
 
-Update with ``git pull`` in the repository. The exact versions of dependencies used for testing
-are in ``requirements.txt`` (``pip install -r requirements.txt``).
+Update with ``git pull`` in the repository. The exact versions of the dependencies used for
+testing (those of ``pyproject.toml`` with the ``test`` and ``docs`` extras) are pinned in
+``requirements.txt`` (``pip install -r requirements.txt``).
 
 Checking the installation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -86,7 +96,7 @@ Unit tests
 MuPIF comes with unit tests (in ``mupif/tests``) run by `pytest <https://pytest.org>`__. From the
 top-level directory of the repository run::
 
-   pip install pytest pytest-timeout
+   pip install -e ".[test]"
    python -m pytest
 
 The settings are in ``pytest.ini``. The whole suite takes a few minutes. Tools such as pixi and
@@ -179,6 +189,9 @@ The file contains just the ``host:port`` string on its first line. For example::
 
    export MUPIF_NS=172.22.2.1:10000
    python -m mupif servers          # lists the model servers of the platform
+
+If the platform uses Pyro TLS (:numref:`sect-pyro-tls`), its administrators issue a certificate for
+your computer; set ``MUPIF_SSL_CERT``, ``MUPIF_SSL_KEY`` and ``MUPIF_SSL_CA`` as described there.
 
 Logging
 ~~~~~~~~

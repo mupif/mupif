@@ -13,7 +13,7 @@ from .mupifquantity import ValueType
 from . import units, pyroutil, baredata
 from . import dataid
 from .property import Property
-from .pyrofile import PyroFile
+from .pyrofile import PyroFile, maxTransferBytes
 import types
 import json
 import tempfile
@@ -23,8 +23,7 @@ import pydantic
 import subprocess
 import shutil
 
-import atexit
-import pydantic
+import weakref
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +71,7 @@ class Hdf5RefQuantity(RefQuantity):
 
         def __setitem__(self, row: int, q: units.Quantity):
             if not isinstance(q, units.Quantity):
-                raise ValueError('quantity must be an instance of mupif.units.Quantity (not a {q.__class__.__name__})')
+                raise ValueError(f'quantity must be an instance of mupif.units.Quantity (not a {q.__class__.__name__})')
             self.refq.dataset[row] = q.to(self.refq.dataset.attrs['unit'])
 
     # def checkValue(self):
@@ -134,15 +133,65 @@ class Hdf5RefQuantity(RefQuantity):
 HeavyDataBase_ModeChoice = typing.Literal['readonly', 'readwrite', 'overwrite', 'create', 'create-memory', 'copy-readwrite']
 
 
+def _newTemporary():
+    """
+    Create a new empty temporary HDF5 file, closing the descriptor :func:`tempfile.mkstemp` opens (which leaked).
+
+    :return: path of the file
+    :rtype: str
+    """
+    fd, path = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp-', text=False)
+    os.close(fd)
+    return path
+
+
+def _removeTemporary(path):
+    """Remove the temporary file *path*, if it still exists; on Windows, a file still open is left in place."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass  # moved or removed already
+    except PermissionError:
+        pass  # Windows: still open
+
+
+#: finalizers removing the temporary files of objects, by id(object): [(path, weakref.finalize), ...]; kept outside
+#: the objects, which pydantic copies with their attributes (model_copy)
+_temporaries = {}
+
+
 @Pyro5.api.expose
 class HeavyDataBase(Data):
     """
     Base class for various HDF5-backed objects with automatic HDF5 transfer when copied to remote location. This class is to be used internally only.
+
+    Temporary files the object creates for itself (an empty :attr:`h5path` in mode ``create`` or ``overwrite``,
+    ``copy-readwrite``, a copy received from another process, :meth:`deepcopy`, :meth:`cloneHandle`) are removed
+    when the object is garbage-collected, or when the interpreter exits; :meth:`moveStorage` keeps the file.
     """
     h5path: str = ''
     h5uri: typing.Optional[str] = None
     mode: HeavyDataBase_ModeChoice = 'readonly'
     pyroIds: typing.List[str]=pydantic.Field([],exclude=True)
+
+    @classmethod
+    def _fromPeer(cls, dic):
+        """
+        Received from another process, the object neither keeps the sender's :attr:`h5path` nor its :attr:`mode`.
+
+        A path on the sender's machine means nothing on the receiver's, and the sender could choose any local
+        file of the receiver, to be truncated (``mode='overwrite'``) or written (``readwrite``) when the receiver
+        opens the data. The data come as a copy downloaded from :attr:`h5uri` (see :meth:`exposeData`) into a
+        temporary file, opened read-only unless the receiver asks for another mode.
+
+        :param dict dic: the received attributes
+        :return: *dic* without ``h5path``, with ``mode='readonly'``
+        :rtype: dict
+        """
+        dic = dict(dic)
+        dic.pop('h5path', None)
+        dic['mode'] = 'readonly'
+        return dic
 
     def __init__(self, **kw):
         super().__init__(**kw)  # calls the real ctor
@@ -153,19 +202,39 @@ class HeavyDataBase(Data):
             uri = Pyro5.api.URI(self.h5uri)
             remote = Pyro5.api.Proxy(uri)
             # sys.stderr.write(f'Remote is {remote}\n')
-            fd, self.h5path = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp-', text=False)
-
-            def _try_unlink():
-                try:
-                    os.unlink(self.h5path)
-                except PermissionError:
-                    pass  # can fail on Windows if the file is still open
-            atexit.register(_try_unlink)
-            log.debug(f'Temporary is {self.h5path}, will be deleted via atexit handler.')
-            PyroFile.copy(remote, self.h5path)
+            self.h5path = self._ownTemporary(_newTemporary())
+            log.debug(f'Temporary is {self.h5path}, will be deleted with this object.')
+            try:
+                # the size is limited: the sender (or whatever serves h5uri) could send an endless file
+                PyroFile.copy(remote, self.h5path, maxBytes=maxTransferBytes())
+            except BaseException:
+                _removeTemporary(self.h5path)
+                raise
             log.info(f'HDF5 transfer: finished, {os.stat(self.h5path).st_size} bytes.\n')
             # local copy is not the original, the URI is no longer valid
             self.h5uri = None
+
+    def _ownTemporary(self, path):
+        """
+        Make *path*, a temporary file created for this object, be removed when the object is garbage-collected (or
+        at the latest when the interpreter exits), unless it is moved away by :meth:`moveStorage` first.
+
+        :param str path: the temporary file
+        :return: *path*
+        :rtype: str
+        """
+        key = id(self)
+        fin = weakref.finalize(self, _removeTemporary, path)
+        # the entry goes with the object (an id is reused only after the object is gone)
+        weakref.finalize(self, _temporaries.pop, key, None)
+        _temporaries.setdefault(key, []).append((path, fin))
+        return path
+
+    def _disownTemporary(self, path):
+        """The temporary file *path* (see :meth:`_ownTemporary`) is kept: it has been moved, or is in use elsewhere."""
+        for p, fin in _temporaries.get(id(self), []):
+            if p == path:
+                fin.detach()
 
     def _returnProxy(self, v):
         if hasattr(self, '_pyroDaemon'):
@@ -178,14 +247,23 @@ class HeavyDataBase(Data):
             raise RuntimeError('Backing storage not open'+('' if msg is None else f' ({msg})')+'.')
 
     def allocateDataset(self, *, h5loc, shape, **kw):
+        """
+        Creates the dataset *h5loc* in the backing storage, opening the storage first if needed.
+
+        :param str h5loc: path of the new dataset in the HDF5 file
+        :param tuple shape: shape of the dataset
+        :param kw: further arguments of :meth:`h5py.Group.create_dataset`; without ``dtype`` or ``data``, the
+            dataset stores double precision (``'f8'``), as the XDMF written by :meth:`HeavyUnstructuredMesh.writeXDMF`
+            declares; single precision would turn ``1e-50`` into 0 and ``1e40`` into infinity
+        :return: the new dataset
+        :rtype: h5py.Dataset
+        """
         if not self._h5obj:
             self.openStorage()
         if h5loc in self._h5obj:
-            raise RuntimeError(f'Dataset {h5loc} already exists (shape {"×".join(self._h5obj[h5loc].shape)}).')
-        # ---- Fix for new version of h5py -----------------
+            raise RuntimeError(f'Dataset {h5loc} already exists (shape {"×".join(map(str, self._h5obj[h5loc].shape))}).')
         if 'dtype' not in kw and 'data' not in kw:
-            kw['dtype'] = 'f4'
-        # ---------------------------------------------------
+            kw['dtype'] = 'f8'
         return self._h5obj.create_dataset(h5loc, shape=shape, **kw)
 
     @pydantic.validate_call
@@ -196,6 +274,8 @@ class HeavyDataBase(Data):
         if self._h5obj:
             raise RuntimeError(f'HDF5 file {self.h5path} open (must be closed before moving).')
         shutil.move(self.h5path, new_h5path)
+        # a temporary file moved to *new_h5path* is the user's now
+        self._disownTemporary(self.h5path)
         self.h5path = new_h5path
 
     @pydantic.validate_call
@@ -207,11 +287,11 @@ class HeavyDataBase(Data):
             raise RuntimeError(f'HDF5 file {self.h5path} open (must be closed before deepcopy).')
         # local
         if Pyro5.callcontext.current_context.client is None:
-            fd, h5path_new = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp', text=False)
+            h5path_new = _newTemporary()
             shutil.copy(self.h5path, h5path_new)
             # creates new local object
             ret = super().deepcopy()
-            ret.h5path = h5path_new
+            ret.h5path = ret._ownTemporary(h5path_new)
             return ret
         else:
             self.exposeData()
@@ -229,9 +309,8 @@ class HeavyDataBase(Data):
         if self.mode == 'copy-readwrite':
             if self._h5obj and self._h5obj.mode != 'r':
                 raise RuntimeError(f'HDF5 file {self.h5path} open for writing (must be closed or read-only).')
-            fd, h5path_new = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp', text=False)
-            log.info('Using new temporary file {self.h5path}')
-            import shutil
+            h5path_new = self._ownTemporary(_newTemporary())
+            log.info(f'Using new temporary file {h5path_new}')
             shutil.copy(self.h5path, h5path_new)
             self.h5path = h5path_new
             self.mode = 'readwrite'
@@ -267,7 +346,7 @@ class HeavyDataBase(Data):
                 assert self.mode in ('overwrite', 'create')
                 # overwrite, create
                 if useTemp := (not self.h5path):
-                    fd, self.h5path = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp-', text=False)
+                    self.h5path = self._ownTemporary(_newTemporary())
                     log.info(f'Using new temporary file {self.h5path}')
                 if self.mode == 'overwrite' or useTemp:
                     self._h5obj = h5py.File(self.h5path, 'w')
@@ -326,24 +405,28 @@ class HeavyDataBase(Data):
         """Return clone of the handle; the underlying storage is copied into *newPath* (or a temporary file, if not given). All handle attributes (besides :obj:`h5path`) are preserved."""
         if self._h5obj:
             raise RuntimeError(f'HDF5 file {self.h5path} is open (call closeData() first).')
-        if not newPath:
-            _fd, newPath = tempfile.mkstemp(suffix='.h5', prefix='mupif-tmp-', text=False)
+        if temporary := (not newPath):
+            newPath = _newTemporary()
         shutil.copy(self.h5path, newPath)
         ret = self.model_copy(deep=True)  # this is provided by pydantic
-        ret.h5path = newPath
+        ret.h5path = ret._ownTemporary(newPath) if temporary else newPath
         return ret
 
     def repack(self):
-        """Repack the underlying storage (experimental, untested). Data must not be open."""
+        """Repack the underlying storage with ``h5repack`` (experimental). Data must not be open. If ``h5repack`` fails
+        or is not installed, the file is kept as it was; the intermediate file is removed in any case."""
         if self._h5obj:
             raise RuntimeError(f'Cannot repack while {self._h5obj} is open (call closeData first).')
+        out = self.h5path+'.~repacked~'
         try:
             log.warning(f'Repacking {self.h5path} via h5repack [experimental]')
-            out = self.h5path+'.~repacked~'
             subprocess.run(['h5repack', self.h5path, out], check=True)
             shutil.copy(out, self.h5path)
-        except subprocess.CalledProcessError:
-            log.warning('Repacking HDF5 file failed, unrepacked version was retained.')
+        except (subprocess.CalledProcessError, OSError) as e:
+            # OSError: h5repack not installed, for example
+            log.warning(f'Repacking HDF5 file failed ({e}), unrepacked version was retained.')
+        finally:
+            _removeTemporary(out)
 
 
 HeavyDataBase.ModeChoice = HeavyDataBase_ModeChoice
@@ -359,7 +442,7 @@ class Hdf5OwningRefQuantity(Hdf5RefQuantity, HeavyDataBase):
 
     def allocateDataset(self, *, shape, unit, **kw):
         if self.dataset:
-            raise RuntimeError(f'dataset is already assigned (shape {"×".join(self.dataset.shape)})')
+            raise RuntimeError(f'dataset is already assigned (shape {"×".join(map(str, self.dataset.shape))})')
         self.dataset = HeavyDataBase.allocateDataset(self, h5loc=self.h5loc, shape=shape, **kw)
         self.dataset.attrs['unit'] = str(unit)
 
@@ -370,8 +453,17 @@ class Hdf5OwningRefQuantity(Hdf5RefQuantity, HeavyDataBase):
     @staticmethod
     @pydantic.validate_call
     def makeFromQuantity(q: units.Quantity, h5path: str = '', h5loc: Optional[str] = '/quantity'):
+        """
+        Stores *q* in a new HDF5 file, with the dtype of its values.
+
+        :param units.Quantity q: the quantity to store
+        :param str h5path: the new HDF5 file (a temporary file if empty)
+        :param str h5loc: path of the dataset in the file
+        :return: the stored quantity, open for writing
+        :rtype: Hdf5OwningRefQuantity
+        """
         ret = Hdf5OwningRefQuantity(h5path=h5path, h5loc=h5loc, mode='create')
-        ret.allocateDataset(shape=q.value.shape, unit=q.unit)
+        ret.allocateDataset(shape=q.value.shape, unit=q.unit, dtype=q.value.dtype)
         ret.value[:] = q.value
         assert (q.value[:] == ret.value[:]).all()
         assert q.unit == ret.unit
@@ -402,7 +494,7 @@ class Hdf5HeavyProperty(Property, HeavyDataBase):
     @staticmethod
     def make(*, quantity, propID, valueType):
         ret = Hdf5HeavyProperty(quantity=quantity, propID=propID, valueType=valueType)
-        ret.dataset = ret.allocateDataset(h5loc=propID.name, shape=quantity.value.shape)
+        ret.dataset = ret.allocateDataset(h5loc=propID.name, shape=quantity.value.shape, dtype=quantity.value.dtype)
         ret.dataset.attrs['unit'] = str(quantity.unit)
         ret.dataset.attrs['valueType'] = valueType.name
         ret.dataset[:] = quantity.value

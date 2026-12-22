@@ -53,7 +53,7 @@ class Example11(mp.Workflow):
             grainState = self.getModel('m1').get(mp.DataID.ID_GrainState, self.getModel('m1').getAssemblyTime(istep))
             self.getModel('m2').set(grainState)
             self.getModel('m2').solveStep(istep)
-            grainState2 = self.getModel('m2').get(mp.DataID.ID_GrainState, self.getModel('m1').getAssemblyTime(istep))
+            self.getModel('m2').get(mp.DataID.ID_GrainState, self.getModel('m1').getAssemblyTime(istep))
 
         except mp.apierror.APIError as e:
             log.error("Following API error occurred: %s" % e)

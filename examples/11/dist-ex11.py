@@ -43,8 +43,9 @@ class Example11_dist(mp.Workflow):
     def initialize(self, workdir='', metadata=None):
         super().initialize(workdir=workdir, metadata=metadata)
         md = dict(Execution=dict(ID=self.getMetadata('Execution.ID'), Use_case_ID=self.getMetadata('Execution.Use_case_ID'), Task_ID=self.getMetadata('Execution.Task_ID')))
-        self.getModel('m1').initialize(workdir=self.getJobManager('m1').getJobWorkDir(self.getModel('m1').getJobID()), metadata=md)
-        self.getModel('m2').initialize(workdir=self.getJobManager('m2').getJobWorkDir(self.getModel('m2').getJobID()), metadata=md)
+        # each job runs in its own work directory on its model server: the default workdir (the current one)
+        self.getModel('m1').initialize(metadata=md)
+        self.getModel('m2').initialize(metadata=md)
 
     def getCriticalTimeStep(self): return 1*mp.U.s
 

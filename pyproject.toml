@@ -1,0 +1,75 @@
+# Package metadata and dependencies of mupif.
+#
+# The dependencies are declared here only; requirements.txt pins the versions CI, the Dockerfile and readthedocs
+# install (the tested versions) and must list the same packages as dependencies + the test and docs extras
+# (checked by mupif/tests/test_packaging.py).
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mupif"
+dynamic = ["version"]
+description = "MuPIF platform for multiscale/multiphysics modeling"
+readme = "README.md"
+license = {text = "LGPL"}
+authors = [{name = "Borek Patzak, Vit Smilauer, Stanislav Sulc, Martin Horak", email = "info@oofem.org"}]
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering",
+]
+# imported by mupif itself (most when "import mupif" runs); keep requirements.txt in step
+dependencies = [
+    "numpy",
+    # upper bounds: numpydantic 1.x fails to build its schemas with pydantic 2.11 and newer, and numpydantic 2
+    # validates the shape of String values differently; lift them once mupif is tested with the newer versions
+    "pydantic>=2.6,<2.11",
+    "numpydantic<2",
+    "typing_extensions",
+    "Pyro5",
+    "serpent",
+    "h5py",
+    "meshio",
+    "astropy>=5.3",
+    "matplotlib",
+    "appdirs",
+    "deprecated",
+    "tqdm",
+    "typer",
+    "rich",
+    "colorlog",
+    "requests",
+    # TLS certificates (mupif.tlscerts, mupif-cli tls)
+    "cryptography",
+]
+
+[project.optional-dependencies]
+# VTK files (Field/Mesh VTK readers and writers)
+vtk = ["vtk>=9.2.0", "pyvtk"]
+# AnalyticalField
+numexpr = ["numexpr"]
+# the test suite (mupif/tests)
+test = ["pytest", "pytest-cov", "pytest-timeout", "jsonschema", "psutil"]
+# the documentation (doc/source)
+docs = ["sphinx<7.0", "sphinxcontrib-apidoc", "sphinxcontrib-mermaid", "sphinx-rtd-theme", "myst-nb"]
+
+[project.scripts]
+mupif-cli = "mupif.cli:main"
+
+[project.urls]
+Homepage = "https://www.mupif.org/"
+Documentation = "https://mupif.readthedocs.io/"
+Source = "https://github.com/mupif/mupif"
+
+[tool.setuptools.dynamic]
+version = {attr = "mupif.__version__"}
+
+[tool.setuptools.packages.find]
+# only mupif (the repository's tools/ directory is not a package to install)
+include = ["mupif", "mupif.*"]
+
+[tool.setuptools.package-data]
+"mupif.tests" = ["README", "data/*.vtk"]

@@ -59,7 +59,7 @@ for key in jobManName2Email:
         log.info('\n-------------------------------------------------------------------------------------------------------------------------------')
         try:
                 (jobManHostname, jobManPort, jobManNatHost, jobManNatport) = pyroutil.getNSConnectionInfo(ns, jobManName)
-        except Exception as e:
+        except Exception:
                 log.debug("Exception occurs, sending email")
                 sendEmail(sender_email, receiver_email, jobManName, "%s\nJobManHostName:%s"%("Jobmanager is not registered at nameserver",jobManName) )
                 continue
@@ -67,7 +67,7 @@ for key in jobManName2Email:
                 jobMan = pyroutil.connectJobManager(ns, jobManName, hkey)
                 try:
                         solver = pyroutil.allocateApplicationWithJobManager( ns, jobMan, None, hkey)
-                except Exception as e:
+                except Exception:
                         log.debug("Exception occurs, sending email")
                         sendEmail(sender_email, receiver_email, jobManName, "%s\nJobManHostName:%s, jobManPort: %s"%(jobError,jobManHostname,jobManPort))	              
         except Exception as e:

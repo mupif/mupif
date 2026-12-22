@@ -21,7 +21,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
@@ -33,18 +33,21 @@ jobs:
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
-        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --exclude=obsolete --extend-ignore=F824
+        # F82: undefined names (F821 and friends), F841: unused local variables, E722: bare except
+        flake8 . --count --select=E9,F63,F7,F82,F841,E722 --show-source --statistics --exclude=obsolete --extend-ignore=F824
         # this is too verbose and is mostly just coding style
         # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
         # flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics --exclude=obsolete
     - name: pytest (native)
-      timeout-minutes: 2
+      # about 2 min (2026-12, with the model-server tests running again); every test is limited to 150 s by
+      # pytest-timeout (pytest.ini), the step guards against a run that does not end
+      timeout-minutes: 10
       run: |
         set -euo pipefail
         python -m pytest --durations=10 -v --cov=./ --cov-report=xml mupif/tests 2>&1 | tools/grcat-mupif
         codecov -F unittests
     - name: examples (native)
-      timeout-minutes: 2 # normally about 35s
+      timeout-minutes: 5 # normally about 35s
       run: |
         set -euo pipefail
         cd examples; ./runex.py --codecov 2>&1 | ../tools/grcat-mupif
@@ -57,7 +60,7 @@ jobs:
 #    steps:
 #    - uses: actions/checkout@v4
 #    - name: Set up Python ${{ matrix.python-version }}
-#      uses: actions/setup-python@v4
+#      uses: actions/setup-python@v5
 #      with:
 #        python-version: ${{ matrix.python-version }}
 #    - name: Install dependencies
@@ -80,6 +83,25 @@ jobs:
 #        # skip tests 4 and 7, somehow fail under wine
 #        cd examples; wenv python runex.py 1 2 3 5 6 8 2>&1 | dos2unix | ../tools/grcat-mupif
 
+  package:
+    # the wheel installs with the runtime dependencies of pyproject.toml alone: mupif imports, mupif-cli runs
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: build the wheel, install it into a clean venv
+      run: |
+        set -euo pipefail
+        python -m pip install -q build
+        python -m build --wheel --outdir dist .
+        python -m venv /tmp/clean
+        /tmp/clean/bin/python -m pip install -q dist/*.whl
+        # outside the source tree, so that the installed package is imported
+        cd /tmp && /tmp/clean/bin/python -c 'import mupif; print("mupif", mupif.__version__)'
+        /tmp/clean/bin/mupif-cli --help > /dev/null
+
   test-docker-VPN:
     runs-on: ubuntu-22.04
     strategy:
@@ -91,7 +113,8 @@ jobs:
     # so that we don't have to build the full image from scratch (ubuntu:20.04)
     # every time
     # see https://github.com/marketplace/actions/docker-layer-caching
-    - uses: jpribyl/action-docker-layer-caching@v0.1.1
+    # third-party action: pinned by commit (tag v0.1.1), a moved tag cannot change what runs
+    - uses: jpribyl/action-docker-layer-caching@c632825d12ec837065f49726ea27ddd40bcc7894 # v0.1.1
       continue-on-error: true
     - name: Distributed example on Docker containers in VPN
       run: |
@@ -109,7 +132,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
@@ -118,12 +141,12 @@ jobs:
         python3 -m pip install -r requirements.txt
         python3 -m pip install 'vtk>=9.2.0'
     - name: unit tests
-      timeout-minutes: 2
+      timeout-minutes: 10
       # --traverse-namespace necessary for windows, see https://github.com/Pyomo/pyomo/issues/1257
       run: python3 -m pytest -v mupif/tests
       # 2>&1 | python3 -u tools/grcat-mupif
     - name: examples
-      timeout-minutes: 2
+      timeout-minutes: 5
       run: python3 examples/runex.py
       # 2>&1 | python3 -u ../tools/grcat-mupif
 

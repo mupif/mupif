@@ -83,10 +83,8 @@ def main():
     nsport = 9090
     hkey = 'mupif-secret-key'
     jobmanname = None
-    debug = False
     # nshost = None
     ssh = False  # ssh flag (set to True if ssh tunnel need to be established)
-    log = logging.getLogger()
 
     try:
         opts, args = getopt.getopt(sys.argv[1:], "h:j:p:k:u:n:r:t")

@@ -29,7 +29,6 @@ def main():
     nsport = 9090
     hkey = 'mupif-secret-key'
     itemName = ''
-    debug = False
     removeAll = False
     
     try:
@@ -48,7 +47,7 @@ def main():
         elif o in ("-r",):
             nsport = int(a)
         elif o in ("-d",):
-            debug = True
+            pass  # accepted for compatibility, no effect
         elif o in ("-all",):
             removeAll = True
         elif o in ("-i",):
@@ -69,7 +68,7 @@ def main():
         ns = pyroutil.connectNameServer(nshost=nshost, nsport=nsport, hkey=hkey)
         a = ns.list(return_metadata=True)
         
-    except:
+    except Exception:
         # Exception as e:
         print("\nConnection to nameserver failed\n")
         # log.exception(e)

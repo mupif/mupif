@@ -132,7 +132,7 @@ class OOFEM_T_demo(mupif.Model):
         file.close()
 
         # execute oofem
-        result = subprocess.run(['/home/stanislav/Projects/oofem/build/oofem', '-f', 'temp_oofem_thermal.in'], capture_output=True, encoding='UTF-8', cwd=os.getcwd())
+        subprocess.run(['/home/stanislav/Projects/oofem/build/oofem', '-f', 'temp_oofem_thermal.in'], capture_output=True, encoding='UTF-8', cwd=os.getcwd())
 
         # load the field from vtk
         filename = 'demot.out.m0.1.vtu'

@@ -11,6 +11,7 @@ python = "3.12.*"
 numpy = ">=2.0"
 
 [pypi-dependencies]
-# the job imports mupif in this environment: it must be a mupif with execution servers (this branch;
-# a release once merged)
-mupif = { git = "https://github.com/mupif/mupif.git", branch = "feature/execution-server" }
+# the job imports mupif in this environment: it must read the job arguments the execution server writes
+# (a JSON file since the review fixes; older mupif expected them pickled on the command line), i.e. the
+# branch fix/review-findings; master (or a release) once that branch is merged
+mupif = { git = "https://github.com/mupif/mupif.git", branch = "fix/review-findings" }

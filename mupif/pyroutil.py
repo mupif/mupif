@@ -22,6 +22,16 @@ import os
 import re
 import Pyro5
 import Pyro5.api
+import Pyro5.errors
+import Pyro5.nameserver
+import Pyro5.protocol
+import Pyro5.socketutil
+import ipaddress
+import zlib
+import ssl
+import typing
+from dataclasses import dataclass
+from typing import Optional
 import socket
 import getpass
 import subprocess
@@ -50,6 +60,246 @@ Pyro5.config.SERVERTYPE = "multiplex"
 
 Pyro5.config.COMMTIMEOUT = 60
 
+#: default of the largest Pyro message accepted or sent (``MUPIF_MAX_MESSAGE``): 1 GiB
+DEFAULT_MAX_MESSAGE = 2**30
+
+
+class _BoundedZlib:
+    """
+    Stands for :mod:`zlib` in :mod:`Pyro5.protocol`: decompresses a received message only up to
+    ``Pyro5.config.MAX_MESSAGE_SIZE`` bytes.
+
+    Pyro checks the size of a message before decompressing it, so a small compressed message (any peer
+    may set the compression flag) could expand to any size in the receiver's memory. Everything else is
+    the real :mod:`zlib`.
+    """
+    def __getattr__(self, name):
+        return getattr(zlib, name)
+
+    @staticmethod
+    def decompress(data):
+        limit = Pyro5.config.MAX_MESSAGE_SIZE
+        d = zlib.decompressobj()
+        out = d.decompress(data, limit + 1)
+        if len(out) > limit or d.unconsumed_tail:
+            raise Pyro5.errors.ProtocolError(f'decompressed message too large (more than {limit} bytes, MUPIF_MAX_MESSAGE)')
+        out += d.flush()
+        if len(out) > limit:
+            raise Pyro5.errors.ProtocolError(f'decompressed message too large (more than {limit} bytes, MUPIF_MAX_MESSAGE)')
+        return out
+
+
+def setMessageLimit(limit=None):
+    """
+    Set the largest Pyro message this process accepts and sends, also after decompression.
+
+    Called when mupif is imported, with the limit from ``MUPIF_MAX_MESSAGE`` (bytes, default
+    :data:`DEFAULT_MAX_MESSAGE`). Larger data go as files (:class:`mupif.PyroFile`, heavy data), in chunks.
+
+    :param int limit: bytes; None: from the environment
+    """
+    if limit is None:
+        limit = int(os.environ.get('MUPIF_MAX_MESSAGE', DEFAULT_MAX_MESSAGE))
+    Pyro5.config.MAX_MESSAGE_SIZE = limit
+    if not isinstance(Pyro5.protocol.zlib, _BoundedZlib):
+        Pyro5.protocol.zlib = _BoundedZlib()
+
+
+setMessageLimit()
+
+
+#: environment variables configuring Pyro TLS (see :func:`configureTLS`)
+TLS_ENV = ('MUPIF_SSL_CERT', 'MUPIF_SSL_KEY', 'MUPIF_SSL_CA', 'MUPIF_SSL_CHECK_HOSTNAME')
+
+
+@dataclass(frozen=True)
+class TLSConfig:
+    """The TLS configuration of this process (see :func:`configureTLS`)."""
+    #: certificate of the process (PEM; may contain the key too)
+    cert: str
+    #: its private key (PEM), or None if in *cert*
+    key: Optional[str]
+    #: certificate of the deployment's CA (PEM): the only one trusted
+    ca: str
+    #: clients check that the server's certificate names the address they connect to
+    checkHostname: bool = True
+
+    def environment(self) -> dict[str, str]:
+        """The ``MUPIF_SSL_*`` variables giving this configuration (for processes started by this one)."""
+        env = {'MUPIF_SSL_CERT': self.cert, 'MUPIF_SSL_CA': self.ca, 'MUPIF_SSL_CHECK_HOSTNAME': '1' if self.checkHostname else '0'}
+        if self.key:
+            env['MUPIF_SSL_KEY'] = self.key
+        return env
+
+    def files(self) -> list[str]:
+        """The files of this configuration."""
+        return [f for f in (self.cert, self.key, self.ca) if f]
+
+
+#: what :func:`configureTLS` set up: (config, server context, client context), or None
+_tls: Optional[tuple] = None
+#: Pyro's own :func:`Pyro5.socketutil.get_ssl_context`, used while MuPIF does not configure TLS
+_pyroGetSslContext = Pyro5.socketutil.get_ssl_context
+
+
+class _DeferredHandshakeContext(ssl.SSLContext):
+    """
+    A server context whose sockets do the TLS handshake at their first read or write, not in ``accept()``.
+
+    Pyro wraps its listening socket, and the sockets it accepts inherit ``do_handshake_on_connect``: with the
+    default (True), ``accept()`` waits for the client's handshake. Pyro accepts in one thread (or in the
+    single loop of a multiplex server), so a client which connects and sends nothing -- no certificate is
+    needed for that -- stopped every other connection until it went away. Deferred, the handshake of a thread
+    server runs in the thread serving the connection: as without TLS, a silent connection holds that thread only.
+
+    A multiplex server (jobs, :func:`runNameserverBg`) reads Pyro's handshake message right after accepting, in
+    its single loop: a silent connection holds it up until it closes or ``COMMTIMEOUT`` passes, with or without
+    TLS. This is not changed here.
+    """
+    def wrap_socket(self, sock, server_side=False, do_handshake_on_connect=True, *args, **kw):
+        return super().wrap_socket(sock, server_side, False if server_side else do_handshake_on_connect, *args, **kw)
+
+
+def tlsContexts(cfg: TLSConfig) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """
+    Return the server and client TLS contexts of *cfg*.
+
+    Both trust the deployment's CA only (Pyro's own contexts also trust the system's public CAs, so a
+    peer with any publicly issued certificate would be accepted), require TLS 1.2 at least, and require
+    the peer's certificate: the server requires a client certificate, and the client checks the server's
+    certificate, and its host name or address unless :attr:`TLSConfig.checkHostname` is False.
+
+    :raises FileNotFoundError: a file does not exist
+    :raises ValueError: a file is not a certificate or key, or the key does not match the certificate (OpenSSL's
+                        own message does not say which file)
+    """
+    for f, what in ((cfg.cert, 'certificate'), (cfg.key, 'key'), (cfg.ca, 'CA certificate')):
+        if f and not os.path.isfile(f):
+            raise FileNotFoundError(f'{what} {f} not found')
+    server = _DeferredHandshakeContext(ssl.PROTOCOL_TLS_SERVER)
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for ctx in server, client:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            ctx.load_cert_chain(cfg.cert, cfg.key or None)
+        except ssl.SSLError as e:
+            raise ValueError(f'certificate {cfg.cert} with key {cfg.key or "(in the certificate file)"} not usable ({e}): '
+                             'not PEM, or the key does not belong to the certificate') from e
+        try:
+            ctx.load_verify_locations(cafile=cfg.ca)
+        except ssl.SSLError as e:
+            raise ValueError(f'CA certificate {cfg.ca} not usable ({e})') from e
+    server.verify_mode = ssl.CERT_REQUIRED
+    client.check_hostname = cfg.checkHostname
+    client.verify_mode = ssl.CERT_REQUIRED
+    return server, client
+
+
+def _getSslContext(servercert: str = "", serverkey: str = "", clientcert: str = "", clientkey: str = "",
+                   cacerts: str = "", keypassword: str = "") -> ssl.SSLContext:
+    """Stands for :func:`Pyro5.socketutil.get_ssl_context`: the contexts of :func:`configureTLS` if it is in effect."""
+    if _tls is None:
+        return _pyroGetSslContext(servercert=servercert, serverkey=serverkey, clientcert=clientcert,
+                                  clientkey=clientkey, cacerts=cacerts, keypassword=keypassword)
+    return _tls[1] if servercert else _tls[2]
+
+
+def _flag(value: str, name: str) -> bool:
+    v = value.strip().lower()
+    if v in ('1', 'true', 'yes', 'on'):
+        return True
+    if v in ('0', 'false', 'no', 'off'):
+        return False
+    raise ValueError(f'{name} must be 0 or 1 (not {value!r})')
+
+
+def configureTLS(cert: Optional[str] = None, key: Optional[str] = None, ca: Optional[str] = None,
+                 checkHostname: bool = True) -> Optional[TLSConfig]:
+    """
+    Make all Pyro connections of this process use TLS with certificates on both sides, or stop doing so.
+
+    With TLS, the nameserver, the daemons (servers, models, files) and the proxies of this process accept
+    only peers holding a certificate issued by the CA *ca*, and present *cert* to them; data are
+    encrypted. All processes of a deployment must use TLS or none: a process without it cannot talk to
+    one with it. Certificates are made by :mod:`mupif.tlscerts` (``mupif-cli tls``).
+
+    Called when mupif is imported, from the environment (:data:`TLS_ENV`): ``MUPIF_SSL_CERT``,
+    ``MUPIF_SSL_KEY`` (unless the key is in the certificate file), ``MUPIF_SSL_CA``, and
+    ``MUPIF_SSL_CHECK_HOSTNAME=0`` to accept a server certificate of the CA whatever address it names
+    (for nodes whose address is not known when the certificate is issued). Nothing set: TLS is off (the
+    default; e.g. a deployment inside a VPN), and Pyro's own ``PYRO_SSL*`` settings, if any, apply.
+
+    Jobs started by a model or execution server get the configuration of the server
+    (:func:`tlsEnvironment`). Call this before the first Pyro connection or daemon of the process: Pyro
+    caches nothing then, but daemons started before keep listening without TLS.
+
+    :param cert: certificate of this process (PEM); None (and *ca* None): TLS off
+    :param key: its private key (PEM), None if it is in *cert*
+    :param ca: certificate of the deployment's CA (PEM)
+    :param checkHostname: clients check the server's address against its certificate
+    :return: the configuration in effect, or None (off)
+    :raises ValueError: only one of *cert* and *ca* given, or a file not usable (see :func:`tlsContexts`)
+    :raises FileNotFoundError: a file is missing
+    """
+    global _tls
+    if cert is None and ca is None:
+        # only what configureTLS turned on is turned off: Pyro's own PYRO_SSL* settings, if any, stay in effect
+        # (they used to be switched off by the call made when mupif is imported)
+        if _tls is not None:
+            log.info('Pyro TLS off')
+            _tls = None
+            Pyro5.socketutil.get_ssl_context = _pyroGetSslContext
+            Pyro5.config.SSL = False
+            Pyro5.config.SSL_REQUIRECLIENTCERT = False
+            Pyro5.config.SSL_SERVERCERT = Pyro5.config.SSL_CLIENTCERT = ''
+            Pyro5.config.SSL_SERVERKEY = Pyro5.config.SSL_CLIENTKEY = ''
+            Pyro5.config.SSL_CACERTS = ''
+        return None
+    if not cert or not ca:
+        raise ValueError('Pyro TLS needs both a certificate (MUPIF_SSL_CERT) and the CA certificate (MUPIF_SSL_CA)')
+    cfg = TLSConfig(cert=os.path.abspath(cert), key=os.path.abspath(key) if key else None, ca=os.path.abspath(ca), checkHostname=checkHostname)
+    server, client = tlsContexts(cfg)
+    _tls = (cfg, server, client)
+    Pyro5.socketutil.get_ssl_context = _getSslContext
+    # Pyro uses TLS when SSL is set, and passes SSL_SERVERCERT to tell a server context from a client one
+    Pyro5.config.SSL = True
+    Pyro5.config.SSL_REQUIRECLIENTCERT = True
+    Pyro5.config.SSL_SERVERCERT = Pyro5.config.SSL_CLIENTCERT = cfg.cert
+    Pyro5.config.SSL_SERVERKEY = Pyro5.config.SSL_CLIENTKEY = cfg.key or ''
+    Pyro5.config.SSL_CACERTS = cfg.ca
+    log.info(f'Pyro TLS on: certificate {cfg.cert}, CA {cfg.ca}, host names {"checked" if checkHostname else "not checked"}')
+    return cfg
+
+
+def configureTLSFromEnvironment(env: Optional[typing.Mapping[str, str]] = None) -> Optional[TLSConfig]:
+    """
+    Call :func:`configureTLS` with the ``MUPIF_SSL_*`` variables of *env* (default: ``os.environ``).
+
+    :raises RuntimeError: the variables are incomplete or name unusable files (the message names them)
+    """
+    env = os.environ if env is None else env
+    cert, key, ca = (env.get(n) or None for n in TLS_ENV[:3])
+    try:
+        check = _flag(env.get('MUPIF_SSL_CHECK_HOSTNAME', '1'), 'MUPIF_SSL_CHECK_HOSTNAME')
+        if cert is None and ca is None and key is not None:
+            raise ValueError('MUPIF_SSL_KEY is set, but not MUPIF_SSL_CERT and MUPIF_SSL_CA')
+        return configureTLS(cert, key, ca, checkHostname=check)
+    except (ValueError, OSError, ssl.SSLError) as e:
+        raise RuntimeError(f'Pyro TLS (MUPIF_SSL_CERT={cert}, MUPIF_SSL_KEY={key}, MUPIF_SSL_CA={ca}): {e}') from e
+
+
+def tlsConfig() -> Optional[TLSConfig]:
+    """The TLS configuration in effect (:func:`configureTLS`), or None."""
+    return None if _tls is None else _tls[0]
+
+
+def tlsEnvironment() -> dict[str, str]:
+    """The ``MUPIF_SSL_*`` variables of the configuration in effect (empty if TLS is off), for processes started by this one."""
+    return {} if _tls is None else _tls[0].environment()
+
+
+configureTLSFromEnvironment()
+
 import importlib.resources
 
 
@@ -74,15 +324,19 @@ class _NS_METADATA:
 
 
 def runNameserverBg(nshost=None, nsport=None):
-    import threading
-    threading.current_thread().name = 'mupif-nameserver'
-    import Pyro5.configure
-    Pyro5.configure.SERIALIZER = 'serpent'
-    Pyro5.configure.PYRO_SERVERTYPE = 'multiplex'
-    Pyro5.configure.PYRO_SSL = 0
-    log.debug(Pyro5.configure.global_config.dump())
+    """
+    Start a Pyro nameserver in a background thread of this process.
+
+    :param nshost: address to listen on (default: see :func:`locateNameserver`)
+    :param nsport: port (default: see :func:`locateNameserver`)
+    :return: ``(host, port, thread, daemon)``: where it listens (*port* an int), the thread running it, its daemon
+             (``daemon.shutdown()`` stops it)
+
+    (It used to rename the calling thread, return None as the thread and the port as a string, and to set
+    ``Pyro5.configure.*`` attributes which Pyro does not read.)
+    """
+    log.debug(Pyro5.config.dump())
     nshost, nsport, nssrc = locateNameserver(nshost, nsport, server=True)
-    import Pyro5.nameserver
     log.info(f"Starting nameserver on {nshost}:{nsport} (via {nssrc})")
     nsUri, nsDaemon, nsBroadcast = Pyro5.nameserver.start_ns(nshost, nsport)
 
@@ -93,11 +347,12 @@ def runNameserverBg(nshost=None, nsport=None):
             nsDaemon.close()
             if nsBroadcast is not None:
                 nsBroadcast.close()
-    thread = threading.Thread(target=_nsBg, daemon=True, name='mupif-nameserver').start()
+    thread = threading.Thread(target=_nsBg, daemon=True, name='mupif-nameserver')
+    thread.start()
     h, p = nsDaemon.locationStr.rsplit(':', 1)  # handles both ipv4 and ipv6
     log.info(f'Nameserver up at {h}:{p}')
-    NameserverBg = collections.namedtuple('NameserverBg', ['host', 'port', 'thread'])
-    return NameserverBg(host=h, port=p, thread=thread)
+    NameserverBg = collections.namedtuple('NameserverBg', ['host', 'port', 'thread', 'daemon'])
+    return NameserverBg(host=h, port=int(p), thread=thread, daemon=nsDaemon)
 
 
 def locateNameserver(nshost=None, nsport=0, server=False, return_src=False):
@@ -143,6 +398,29 @@ def locateNameserver(nshost=None, nsport=0, server=False, return_src=False):
         return None, 0, 'fallback-client'
 
 
+def _keepNameForTLS(host: str, peer: str) -> bool:
+    """
+    Whether :func:`connectNameserver` keeps the host *name* of the nameserver rather than the address *peer* it answered at.
+
+    It replaces a name by the address that answered, as Pyro tries only the first address of a name. With TLS and
+    host name checks (:func:`configureTLS`), the client checks the nameserver's certificate against what it connects
+    to: a certificate naming the host by its DNS name failed against the address. The name is therefore kept when
+    Pyro would connect to *peer* anyway (its first address).
+    """
+    cfg = tlsConfig()
+    if cfg is None or not cfg.checkHostname:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    try:
+        return Pyro5.socketutil.get_ip_address(host) == ipaddress.ip_address(peer.split('%')[0])
+    except (OSError, ValueError):
+        return False
+
+
 @deprecated.deprecated('renamed to connectNameserver')
 def connectNameServer(*args, **kw): return connectNameserver(*args, **kw)
 
@@ -152,7 +430,12 @@ def connectNameserver(nshost: Optional[str] = None, nsport: int = 0, timeOut: fl
     """
     Connects to a NameServer.
 
-    :param str nshost: IP address of nameServer
+    A host name may resolve to several addresses (``localhost`` typically to ``::1`` and ``127.0.0.1``), while the
+    nameserver listens on one of them only. Pyro itself tries the first address only, so the connection is
+    pre-checked with :func:`socket.create_connection`, which tries them all, and Pyro is given the address that
+    answered.
+
+    :param str nshost: host name or IP address of the nameserver
     :param int nsport: Nameserver port.
     :param float timeOut: Waiting time for response in seconds
     :return: NameServer
@@ -169,7 +452,14 @@ def connectNameserver(nshost: Optional[str] = None, nsport: int = 0, timeOut: fl
         try:
             conn = socket.create_connection((nshost, nsport), timeout=timeOut)
             log.debug(f'Connection to {nshost}:{nsport} is possible.')
+            peer = conn.getpeername()[0]
             conn.close()
+            if peer != nshost:
+                if _keepNameForTLS(nshost, peer):
+                    log.debug(f'Nameserver host {nshost} answered at {peer}, where Pyro connects: keeping the name (TLS host name check).')
+                else:
+                    log.debug(f'Nameserver host {nshost} answered at {peer}; using that address.')
+                    nshost = peer
         except Exception:
             log.exception(f'Socket pre-check failed: can not connect to a LISTENING port of nameserver on {nshost}:{nsport}. Does a firewall block INPUT or OUTPUT on the port?')
             raise
@@ -201,7 +491,54 @@ def _daemonRunning(daemon: Pyro5.api.Daemon, thread: threading.Thread) -> bool:
     return thread.is_alive() and daemon.transportServer is not None
 
 
-def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemon:
+#: Pyro server types (``Pyro5.config.SERVERTYPE``)
+SERVER_TYPES = ('thread', 'multiplex')
+#: guards the temporary change of ``Pyro5.config.SERVERTYPE`` in :func:`_newDaemon`
+_serverTypeLock = threading.Lock()
+
+
+def serverDaemonType() -> str:
+    """
+    Return the Pyro server type of the daemons of model and execution servers: ``MUPIF_PYRO_SERVERTYPE``, default
+    ``thread``.
+
+    A *thread* server handles each connection in its own thread, so one slow request (``allocateJob`` waiting for
+    a job to start, or for a model package to be installed) does not hold up the others; a *multiplex* server
+    handles one request at a time. Models (jobs) keep the type of ``Pyro5.config.SERVERTYPE`` (``multiplex``):
+    model code need not be thread-safe.
+
+    :rtype: str
+    :raises ValueError: an unknown type in ``MUPIF_PYRO_SERVERTYPE``
+    """
+    t = os.environ.get('MUPIF_PYRO_SERVERTYPE', 'thread')
+    if t not in SERVER_TYPES:
+        raise ValueError(f'MUPIF_PYRO_SERVERTYPE must be one of {SERVER_TYPES} (not {t!r})')
+    return t
+
+
+def _newDaemon(host, serverType=None) -> Pyro5.api.Daemon:
+    """
+    Return a new daemon listening on *host*, of the Pyro server type *serverType*.
+
+    Pyro takes the type from ``Pyro5.config.SERVERTYPE`` when the daemon is created: it is set for that moment
+    only (under a lock), the global setting is kept.
+
+    :param str host: local address
+    :param str serverType: ``thread`` or ``multiplex``; None: ``Pyro5.config.SERVERTYPE``
+    """
+    if serverType is None or serverType == Pyro5.config.SERVERTYPE:
+        return Pyro5.api.Daemon(host=host)
+    if serverType not in SERVER_TYPES:
+        raise ValueError(f'Pyro server type must be one of {SERVER_TYPES} (not {serverType!r})')
+    with _serverTypeLock:
+        previous, Pyro5.config.SERVERTYPE = Pyro5.config.SERVERTYPE, serverType
+        try:
+            return Pyro5.api.Daemon(host=host)
+        finally:
+            Pyro5.config.SERVERTYPE = previous
+
+
+def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False, serverType=None) -> Pyro5.api.Daemon:
     """
     Return a daemon running its request loop in a thread, listening on the local address from which
     *proxy* (normally the nameserver) is reached.
@@ -224,6 +561,8 @@ def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemo
 
     :param proxy: a proxy of a remote object reachable from this process (or None: loopback)
     :param exclusive: return a new daemon owned by the caller
+    :param serverType: Pyro server type of an exclusive daemon (``thread``, ``multiplex``; None:
+                       ``Pyro5.config.SERVERTYPE``); the shared daemon is always of ``Pyro5.config.SERVERTYPE``
     """
     if proxy is not None:
         proxy._pyroBind()
@@ -231,7 +570,7 @@ def getDaemon(proxy: Pyro5.api.Proxy = None, exclusive=False) -> Pyro5.api.Daemo
     else:
         host = '127.0.0.1'
     if exclusive:
-        d = Pyro5.api.Daemon(host=host)
+        d = _newDaemon(host, serverType)
         threading.Thread(target=d.requestLoop, daemon=False, name=f'pyro-daemon-exclusive:{d.locationStr}').start()
         log.debug(f'started new exclusive daemon for {host}: {d.locationStr} [pid={os.getpid()}]')
         return d
@@ -290,7 +629,7 @@ def _connectApp(ns, name, connectionTestTimeOut=10.):
         uri = ns.lookup(name)
         log.debug(f"Application {name}, found URI {uri} on {getNSConnectionInfo(ns,name)} from a nameServer {ns._pyroUri}")
         app2 = Pyro5.api.Proxy(uri)
-    except Exception as e:
+    except Exception:
         log.error(f"Cannot find registered server {name} on {ns}")
         raise
 
@@ -306,11 +645,11 @@ def _connectApp(ns, name, connectionTestTimeOut=10.):
         sig = app2.getApplicationSignature()
         app2._pyroTimeout = None
         log.debug("Connected to " + sig + " with the application " + name)
-    except Pyro5.core.errors.CommunicationError as e:
+    except Pyro5.core.errors.CommunicationError:
         log.exception("Communication error (network config?).")
         print("|".join(Pyro5.errors.get_pyro_traceback()))
         raise
-    except Exception as e:
+    except Exception:
         log.exception(f"Cannot connect to application {name}. Is the server running?")
         raise
 
@@ -449,7 +788,58 @@ def watchRegistration(nsUri, name: str, uri, metadata, stop: threading.Event, in
             log.debug(f'Checking the registration of {name} failed (nameserver unreachable?): {e}')
 
 
-def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, metadata=None, watchInterval: float = 0, fallbackName: Optional[str] = None):
+#: what removes each server run by this process (:func:`runServer`) from the nameserver; run at exit and on SIGTERM
+_serverCleanups: list = []
+_serverCleanupsLock = threading.Lock()
+_atexitInstalled = False
+_sigtermInstalled = False
+
+
+def _runServerCleanups():
+    """Remove every server of this process from the nameserver (each once); never raises."""
+    with _serverCleanupsLock:
+        cleanups = list(_serverCleanups)
+        _serverCleanups.clear()
+    for cleanup in cleanups:
+        try:
+            cleanup()
+        except Exception as e:
+            # at exit the nameserver may be gone already: nothing to clean up then
+            log.debug(f'Removing a server from the nameserver failed: {e}')
+
+
+def _onSigterm(sig, frame):
+    """SIGTERM: remove all servers of the process from the nameserver, then terminate as the signal would."""
+    log.warning(f'Signal {sig}: removing the servers of this process from the nameserver')
+    _runServerCleanups()
+    signal.signal(sig, signal.SIG_DFL)
+    os.kill(os.getpid(), sig)
+
+
+def _addServerCleanup(cleanup):
+    """
+    Run *cleanup* (removing a server from the nameserver) at exit and on SIGTERM.
+
+    One handler serves all servers of the process: each server used to install its own SIGTERM handler, replacing
+    the previous one, so only the last server was removed. The handler can be installed by the main thread only
+    (:func:`signal.signal`); a server started in another thread before the main thread starts one is removed at exit
+    only.
+    """
+    global _atexitInstalled, _sigtermInstalled
+    with _serverCleanupsLock:
+        _serverCleanups.append(cleanup)
+        if not _atexitInstalled:
+            atexit.register(_runServerCleanups)
+            _atexitInstalled = True
+        if not _sigtermInstalled:
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGTERM, _onSigterm)
+                _sigtermInstalled = True
+            else:
+                log.warning('Server started outside the main thread: no SIGTERM handler (the nameserver entry is removed at a normal exit only)')
+
+
+def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, metadata=None, watchInterval: float = 0, fallbackName: Optional[str] = None, serverType: Optional[str] = None):
     """
     Runs a simple application server
 
@@ -464,6 +854,8 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
         *fallbackName* instead (unconditionally). Used by :func:`runModelServer` so that two instances
         of a model server started at the same moment, which both found the base name free, do not
         both register under it (the second would silently replace the first).
+    :param serverType: Pyro server type of the daemon created when *daemon* is not given (see
+        :func:`serverDaemonType`); None: ``Pyro5.config.SERVERTYPE``
 
     :raises Exception: if can not run Pyro5 daemon
     :returns: URI
@@ -477,9 +869,9 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
     exclusiveDaemon = False
     if not daemon:
         # in server, daemon thread should keep the process alive
-        daemon = getDaemon(proxy=ns, exclusive=True)
-        # we can assume new daemon thread may be renamed to the app
-        threading.current_thread().name = appName
+        daemon = getDaemon(proxy=ns, exclusive=True, serverType=serverType)
+        # (the calling thread used to be renamed to appName here: e.g. the main thread of a process running
+        # several servers)
         exclusiveDaemon = True
     # Check if application name already exists on a nameServer
     try:
@@ -491,6 +883,46 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
     
     uri = daemon.register(app)
 
+    try:
+        appName = _registerServer(app=app, appName=appName, ns=ns, daemon=daemon, uri=uri, metadata=metadata,
+                                  exclusiveDaemon=exclusiveDaemon, fallbackName=fallbackName)
+    except BaseException:
+        # nothing would ever use the daemon (an exclusive one keeps the process alive)
+        log.exception(f'Registering {appName} failed')
+        try:
+            daemon.unregister(app)
+            if exclusiveDaemon:
+                daemon.shutdown()
+        except Exception:
+            log.exception('Cleaning up after the failed registration failed')
+        raise
+
+    log.debug(f'Running {appName} at {uri} (nameserver: {ns._pyroUri})')
+
+    # set when the server leaves the nameserver (terminated, or at exit), so that the watch does not register it
+    # again, and the removal is done once
+    watchStop = threading.Event()
+    try:
+        app._nsWatchStop = watchStop
+    except Exception:
+        pass  # objects which take no new attributes: removed at exit regardless
+    if watchInterval > 0:
+        threading.Thread(target=watchRegistration, args=(ns._pyroUri, appName, uri, watchMetadata, watchStop, watchInterval),
+                         daemon=True, name=f'ns-watch:{appName}').start()
+
+    def _remove_from_ns():
+        if watchStop.is_set():
+            return  # the server removed itself already (terminate)
+        watchStop.set()
+        log.warning(f'removing {appName} from {ns._pyroUri}')
+        ns._pyroClaimOwnership()
+        removeOwnRegistration(ns, appName, uri)
+    _addServerCleanup(_remove_from_ns)
+    return uri
+
+
+def _registerServer(*, app, appName, ns, daemon, uri, metadata, exclusiveDaemon, fallbackName):
+    """Tell *app* its name (``registerPyro``) and register it in the nameserver (see :func:`runServer`); return the name."""
     def _registerPyro(name):
         try:
             # the same interface shared by both Model and JobManager
@@ -519,32 +951,7 @@ def runServer(*, appName, app, ns: Optional[Pyro5.api.Proxy]=None, daemon=None, 
             appName = fallbackName
             _registerPyro(appName)
             ns.register(appName, uri, metadata=metadata)
-
-    log.debug(f'Running {appName} at {uri} (nameserver: {ns._pyroUri})')
-
-    # set when the server leaves the nameserver, so that the watch does not register it again
-    watchStop = threading.Event()
-    if watchInterval > 0:
-        app._nsWatchStop = watchStop
-        threading.Thread(target=watchRegistration, args=(ns._pyroUri, appName, uri, watchMetadata, watchStop, watchInterval),
-                         daemon=True, name=f'ns-watch:{appName}').start()
-
-    def _remove_from_ns(sig=None, stack=None):
-        watchStop.set()
-        log.warning(f'removing {appName} from {ns._pyroUri} (signal {sig})')
-        ns._pyroClaimOwnership()
-        removeOwnRegistration(ns, appName, uri)
-        log.warning('done')
-        # important: when handling a signal, reset the handler and re-emit it
-        # otherwise e.g. TERM would not cause the process to terminate
-        if sig is not None:
-            signal.signal(sig, signal.SIG_DFL)
-            log.warning(f'Re-emiting signal {sig}')
-            os.kill(os.getpid(), sig)
-            # os._exit(0)
-    atexit.register(_remove_from_ns)  # regular process exit
-    signal.signal(signal.SIGTERM, _remove_from_ns)  # terminate by signal
-    return uri
+    return appName
 
 
 def runAppServer(*, appName, app, ns):
@@ -581,8 +988,29 @@ def runJobManagerServer(*args,**kw):
 INSTANCE_SEPARATOR = '~'
 
 
-def _isAlive(uri, timeout: float) -> bool:
-    """Tell whether the object at *uri* answers ``getApplicationSignature()`` within *timeout* seconds."""
+#: a registered server is taken for dead (its name taken over, its entry removed) only after this many probes in a
+#: row got no answer (see :func:`_isAlive`)
+TAKEOVER_ATTEMPTS = 3
+
+
+def _isAlive(uri, timeout: float, attempts: int = TAKEOVER_ATTEMPTS, pause: float = 1.) -> bool:
+    """
+    Tell whether the object at *uri* answers ``getApplicationSignature()`` within *timeout* seconds, in one of
+    *attempts* probes made *pause* seconds apart.
+
+    A single probe used to decide: a server busy for a moment, or one lost packet, and another server took its name
+    or its entry was removed.
+    """
+    for i in range(attempts):
+        if i:
+            time.sleep(pause)
+        if _probe(uri, timeout):
+            return True
+    return False
+
+
+def _probe(uri, timeout: float) -> bool:
+    """One probe of :func:`_isAlive`."""
     try:
         proxy = Pyro5.api.Proxy(uri)
         proxy._pyroTimeout = timeout
@@ -671,8 +1099,10 @@ def runModelServer(*, ns, jobman):
     # moment may have registered it since (e.g. several servers launched together by a script; seen
     # on Windows CI): take the base name only if it is still free, else fall back to an instance name
     fallbackName = _hostPidInstanceName(name) if name == jobman.getName() else None
+    # threaded (see serverDaemonType): allocateJob waits for the job to start, other requests are served meanwhile
     return runServer(ns=ns, appName=name, app=jobman, metadata=modelServerTags(jobman),
-                     watchInterval=getattr(jobman, 'registrationCheckInterval', 30.), fallbackName=fallbackName)
+                     watchInterval=getattr(jobman, 'registrationCheckInterval', 30.), fallbackName=fallbackName,
+                     serverType=serverDaemonType())
 
 
 def removeStaleModelServers(ns, baseName: str, aliveTimeout: float = 5., typeTag: str = _NS_METADATA.jobmanager) -> list[str]:
@@ -724,7 +1154,8 @@ def runExecutionServer(*, ns, server):
     # tags change while the server runs (models becoming ready): the registration watch re-registers
     # with the current ones
     return runServer(ns=ns, appName=name, app=server, metadata=lambda: executionServerTags(server),
-                     watchInterval=getattr(server, 'registrationCheckInterval', 30.), fallbackName=fallbackName)
+                     watchInterval=getattr(server, 'registrationCheckInterval', 30.), fallbackName=fallbackName,
+                     serverType=serverDaemonType())
 
 
 def executionServerTags(server) -> set[str]:
@@ -790,19 +1221,21 @@ def modelServerTags(jobman) -> set[str]:
 
 def getIPfromUri(uri):
     """
-    Returns IP address of the server hosting given URI, e.g. return 127.0.0.1 from string 
-    PYRO:obj_b178eed8e1994135adf9864725f1d50f@127.0.0.1:5555
-    :param str uri: URI from an object
+    Returns IP address of the server hosting given URI, e.g. return 127.0.0.1 from string
+    PYRO:obj_b178eed8e1994135adf9864725f1d50f@127.0.0.1:5555, or ::1 from ...@[::1]:5555 (IPv6).
 
-    :return: IP address 
-    :rtype: string
+    :param uri: URI of an object (str or :class:`Pyro5.core.URI`)
+    :return: the host (an address or a name), None if *uri* is not a URI with a host and port (for example a Unix
+        socket)
+    :rtype: str or None
     """
-    match = re.search(r'@([\w\.]+)\:\d+$', str(uri))
-    if match:
-        return match.group(1)
-    else:
+    try:
+        host = Pyro5.core.URI(str(uri)).host
+    except Pyro5.errors.PyroError:
+        host = None
+    if host is None:
         log.error("getIPfromUri: uri format mismatch (%s)" % uri)
-        return None
+    return host
 
 
 def getObjectFromURI(uri):
@@ -825,6 +1258,17 @@ def getUserInfo():
     username = getpass.getuser()
     hostname = socket.gethostname()
     return username, hostname
+
+
+def jobUser():
+    """
+    Return who allocates jobs from this process, as model servers record it: ``user@host``.
+
+    Given to :meth:`~mupif.ModelServer.allocateJob` and :meth:`~mupif.ModelServer.terminateJob`.
+
+    :rtype: str
+    """
+    return '@'.join(getUserInfo())
 
 
 @deprecated.deprecated(reason='Use connectModelServer instead')
@@ -896,16 +1340,16 @@ def allocateApplicationWithModelServer(*, ns, jobMan, remoteLogUri, modelID=None
 
     log.debug('Trying to connect to JobManager')
     try:
-        (username, hostname) = getUserInfo()
+        user = jobUser()
         if modelID:
             # an execution server: may take long the first time (the model's package prepared)
-            status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname, remoteLogUri=remoteLogUri, modelID=modelID, modelVersion=modelVersion)
+            status, jobid, jobport = jobMan.allocateJob(user=user, remoteLogUri=remoteLogUri, modelID=modelID, modelVersion=modelVersion)
         else:
             # signature of allocateJob changed, support both versions
             try:
-                status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname, remoteLogUri=remoteLogUri)
+                status, jobid, jobport = jobMan.allocateJob(user=user, remoteLogUri=remoteLogUri)
             except TypeError:
-                status, jobid, jobport = jobMan.allocateJob(user=username+"@"+hostname)
+                status, jobid, jobport = jobMan.allocateJob(user=user)
                 log.warning('ModelServerBase.allocateJob failed with remoteLogUri, remote logging disabled.')
         log.info(f'Allocated job, returned record from modelServer: {status},{jobid},{jobport}')
     except modelserverbase.ModelServerNoResourcesException as e:

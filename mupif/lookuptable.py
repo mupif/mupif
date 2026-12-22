@@ -21,7 +21,7 @@ class LookupTable(data.Data):
         ])
         for k, v in defaults.items():
             if k not in metadata:
-                self.updateMetadata(dict(k=v))
+                self.updateMetadata({k: v})
 
     def evaluate(self, params):
         """
@@ -34,22 +34,38 @@ class LookupTable(data.Data):
 @Pyro5.api.expose
 class MemoryLookupTable(LookupTable):
     """
+    Lookup table held in memory: each record is a value followed by the parameters it is the value for::
+
+        lut = MemoryLookupTable(data=[[0., 1., 2.], [1., 2., 3.]], units=[U.s, U.m, U.kg])
+        lut.evaluate([2.*U.m, 3.*U.kg])  # 1. s
 
     .. automethod:: __init__
     """
 
     data: typing.List[typing.List[float]] = []  # first column stores the values, the rest of the columns is used to store the parameters
     units: typing.List[Unit] = []  # first element stores unit of the value, the rest of the elements stores units of the particular parameters
-    default_value: float = None
+    #: returned by :meth:`evaluate` when no record matches
+    default_value: typing.Optional[float] = None
     tolerance: float = 0.0001
 
     def __init__(self, *, metadata={}, **kw):
         super().__init__(metadata=metadata, **kw)
+        self._setData(self.data)
 
-        self.n_records = len(self.data)
-        self.n_params = len(self.data[0])-1
+    @property
+    def n_records(self):
+        """Number of records."""
+        return len(self.data)
+
+    @property
+    def n_params(self):
+        """Number of parameters of a record (0 for an empty table)."""
+        return len(self.data[0])-1 if self.data else 0
 
     def _setData(self, data):
+        """
+        :raises ValueError: the records do not all have the same length
+        """
         if len(data):
             len_check = len(data[0])
             for record in data:

@@ -126,7 +126,7 @@ class MUPIF_T_demo(mupif.Model):
         file.close()
 
         # execute the thermal solver
-        result = subprocess.run(['/home/stanislav/Projects/mupif/APIs/demo_thermo_mechanical/exec_thermal.py', 'temp_mupif_thermal.in', 'temperature_field.h5'], capture_output=True, encoding='UTF-8', cwd=os.getcwd())
+        subprocess.run(['/home/stanislav/Projects/mupif/APIs/demo_thermo_mechanical/exec_thermal.py', 'temp_mupif_thermal.in', 'temperature_field.h5'], capture_output=True, encoding='UTF-8', cwd=os.getcwd())
 
         # load the output temperature field
         self.output_temperature = mupif.Field.makeFromHdf5(fileName='temperature_field.h5')[0]

@@ -22,8 +22,12 @@ copyright = '2010-2026, Bořek Patzák, Vít Šmilauer and contributors'
 author = 'Bořek Patzák, Vít Šmilauer'
 # (Czech Technical University, Faculty of Civil Engineering, Department of Mechanics, Thákurova 7, 16629, Prague, Czech Republic.)'
 
-# The full version, including alpha/beta/rc tags
-release = '3.x'
+# The full version, including alpha/beta/rc tags: mupif.__version__, read from the source (not imported, so that
+# it is the version of this tree even when another mupif is installed)
+import os as _os, re as _re
+with open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'mupif', '__init__.py'), encoding='utf-8') as _f:
+    release = _re.search(r"^__version__ = '([^']+)'", _f.read(), _re.M).group(1)
+version = '.'.join(release.split('.')[:2])
 
 
 # -- General configuration ---------------------------------------------------
@@ -141,9 +145,9 @@ import mupif as mp
 import os
 import json
 os.makedirs('_static/schema',exist_ok=True)
-open('_static/schema/ModelMeta.json','w').write(mp.meta.ModelMeta.schema_json())
-open('_static/schema/WorkflowMeta.json','w').write(mp.meta.WorkflowMeta.schema_json())
-open('_static/schema/HeavyStruct.json','w').write(json.dumps(mp.heavystruct.HeavyStructSchemaModel))
+# the same content as the tracked copies (checked by mupif/tests/test_schemas.py)
+for name, content in mp.meta.publishedSchemas().items():
+    with open(f'_static/schema/{name}', 'w', encoding='utf-8') as f: f.write(content)
 
 if 0:
     ## customize which members to exclude

@@ -45,7 +45,7 @@ class TestFieldHdf5(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass
+        except Exception: pass
 
     @unittest.skipIf(vtk is None,'vtk not importable')
     def test_load_save_load(self):
@@ -85,3 +85,45 @@ class TestFieldHdf5(unittest.TestCase):
         test_values_f0(ff2[0])
         ff2[0].mesh.writeXDMF(fields=ff2)
 
+
+    def test_heavy_owns_file(self):
+        # a heavy field read by file name opens the file itself: the file opened by makeFromHdf5 is closed
+        import numpy as np
+        from mupif import mesh, cell, vertex
+        C=self.__class__
+        m=mesh.UnstructuredMesh()
+        m.setup([vertex.Vertex(number=i,label=i,coords=c) for i,c in enumerate([(0.,0.,0.),(1.,0.,0.),(0.,1.,0.)])],[cell.Triangle_2d_lin(mesh=m,number=0,vertices=(0,1,2))])
+        f=mp.Field(mesh=m,fieldID=mp.DataID.FID_Displacement,valueType=mp.ValueType.Scalar,time=0*mp.Q.s,quantity=[(1.,),(2.,),(3.,)]*mp.U.m,fieldType=mp.FieldType.FT_vertexBased)
+        f.toHdf5(fileName=C.tmp+'/heavy.h5')
+        g=mp.Field.makeFromHdf5(fileName=C.tmp+'/heavy.h5',heavy=True)[0]
+        self.assertIsInstance(g.quantity,mp.Hdf5OwningRefQuantity)
+        self.assertEqual([float(v) for v in g.value[:,0]],[1.,2.,3.])
+        self.assertAlmostEqual(g.evaluate((.25,.25,0.)).value[0],1.75)
+        g.quantity.closeData()
+
+    @unittest.skipIf(vtk is None,'vtk not importable')
+    def test_vtk_xml(self):
+        # the same data as XML image data (.vti); the XML extensions used the legacy readers, and .vtr a misspelt one
+        C=self.__class__
+        r=vtk.vtkStructuredPointsReader()
+        r.SetFileName(thisDir+'/data/test_field_hdf5.structured_points.vtk')
+        r.ReadAllScalarsOn(); r.ReadAllVectorsOn(); r.Update()
+        w=vtk.vtkXMLImageDataWriter()
+        w.SetFileName(C.tmp+'/xml.vti'); w.SetInputData(r.GetOutput()); w.Write()
+        ids={'dScalar':mp.DataID.FID_Pressure,'dVector':mp.DataID.FID_Displacement}
+        legacy=mp.Field.makeFromVtkFile(thisDir+'/data/test_field_hdf5.structured_points.vtk',fieldIDs=ids)
+        xml=mp.Field.makeFromVtkFile(C.tmp+'/xml.vti',fieldIDs=ids)
+        self.assertEqual(len(xml),len(legacy))
+        for a,b in zip(legacy,xml):
+            self.assertEqual(a.fieldID,b.fieldID)
+            for xyz in [(7.0,7.7,12.1),(6.0,8.4,22.0),(7.0,7.7,14.3)]:
+                self.assertEqual(list(a.evaluate(xyz,eps=1e-4).value),list(b.evaluate(xyz,eps=1e-4).value))
+        # other data are refused with a clear message
+        w=vtk.vtkXMLRectilinearGridWriter()
+        g=vtk.vtkRectilinearGrid(); g.SetDimensions(2,1,1)
+        coords=vtk.vtkDoubleArray(); coords.InsertNextValue(0.); coords.InsertNextValue(1.)
+        one=vtk.vtkDoubleArray(); one.InsertNextValue(0.)
+        g.SetXCoordinates(coords); g.SetYCoordinates(one); g.SetZCoordinates(one)
+        w.SetFileName(C.tmp+'/grid.vtr'); w.SetInputData(g); w.Write()
+        with self.assertRaisesRegex(ValueError,'Unhandled VTK type'):
+            mp.Field.makeFromVtkFile(C.tmp+'/grid.vtr')

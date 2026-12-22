@@ -1,3 +1,11 @@
 build
 dist
 mupif.egg-info
+# keys of the VPN test (tools/vpn/wireguard/genconf.sh): mounted by docker-compose-wireguard.yml, never in the image
+tools/vpn/wireguard/*.conf
+# local environments and caches of the examples, and the git history
+**/.pixi
+examples/15-executionServer/cache
+examples/16-apptainer/cache
+examples/16-apptainer/image.sif
+.git

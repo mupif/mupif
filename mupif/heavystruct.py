@@ -371,7 +371,7 @@ def _mupif_from_hdf5_group(*,grp:h5py.Group,index:int,storedType:str):
 
 
 def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', namingConvention='get-set'):
-    __doc0__ = '''
+    '''
     Transform dictionary-structured data schema into context access types.
     The access types are created using the "type" builtin and only stored
     in closures of the functions returning them. The top-level context is
@@ -435,8 +435,8 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
             if 'delim' not in v: ddoc['dtype'] = 'string (utf-8 encoded)'
             else:
                 if not isinstance(v['delim'],str) or len(v['delim'])<1: raise RuntimeError('*delim* must be a str instance with length at least 1.')
-                ddoc['type'] = 'string list (internal delimiter "{v["delim"]}")'
-            ddoc['shape'] = ('dynamic' if dt.itemsize==0 else '≤ {dt.itemsize} chars')
+                ddoc['dtype'] = f'string list (internal delimiter "{v["delim"]}")'
+            ddoc['shape'] = ('dynamic' if dt.itemsize==0 else f'≤ {dt.itemsize} chars')
         elif shape == 'variable':
             ddoc['dtype'] = f'`[{np.dtype(dtype).name},…]`'
             dtype = h5py.vlen_dtype(np.dtype(dtype))
@@ -483,11 +483,11 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
         else: raise RuntimeError(f'namingConvention must be "get-set" or "property" (not "{namingConvention}").')
     def makeDoc(key,doc,ro=False):
         if namingConvention=='get-set':
-            if ro: ret=" `get{capitalize(key)}()`: "+doc
-            else:  ret=" `get{capitalize(key)}()`, `set{capitalize(key)}(…)`: "+doc
+            if ro: ret=f" `get{capitalize(key)}()`: "+doc
+            else:  ret=f" `get{capitalize(key)}()`, `set{capitalize(key)}(…)`: "+doc
         elif namingConvention=='property':
-            if ro: ret=" `key` [read-only]: "+doc
-            else:  ret=" `key` [read-write]: "+doc
+            if ro: ret=f" `{key}` [read-only]: "+doc
+            else:  ret=f" `{key}` [read-write]: "+doc
         return ret
 
 
@@ -600,7 +600,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                 # min_scalar_type: signed when mn<0, otherwise unsigned; min_scalar_type should ensure appropriate range
                 dtype=(np.min_scalar_type(mx) if mn>=0 else mn.min_scalar_type(-max(abs(mn),abs(mx))))
                 ret.dtypes+=[(fq,dtype)]
-                ret.doc+=[docHead+': '+makeDoc(key,'named enumeration stored as {dtype.name}: '+', '.join([f'{k} (v)' for k,v in str2num.items()]),ro=False)]
+                ret.doc+=[docHead+': '+makeDoc(key,f'named enumeration stored as {dtype.name}: '+', '.join([f'{k} ({v})' for k,v in str2num.items()]),ro=False)]
                 ret.defaults[fq]=list(num2str.keys())[0] # first key is the default
                 ret.units[fq]=None
                 def getter(self,*,fq=fq):
@@ -729,7 +729,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                     ret=SchemaT(top=HeavyStruct.TopContext(h5group=subgrp,schemaRegistry=self.ctx.schemaRegistry,pyroIds=self.ctx.pyroIds),row=None)
                     # print(f"{fq}: schema is {SchemaT}, returning: {ret}.")
                     return _registeredWithDaemon(self,ret)
-                ret.doc+=[docHead+': '+makeDoc(key,'nested data at `{path}`, schema `{schema}`.',ro=True)]
+                ret.doc+=[docHead+': '+makeDoc(key,f'nested data at `{path}`, schema `{schema}`.',ro=True)]
                 addAccessors(meth,key,subschemaGetter)
             else:
                 # recurse
@@ -741,7 +741,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
                     ret=T(other=self)
                     return _registeredWithDaemon(self,ret)
                 addAccessors(meth,key,nestedGetter)
-        except BaseException as e:
+        except BaseException:
             log.error(f'Error cooking {schemaName}, key {key}:')
             raise
     def _registeredWithDaemon(context,obj):
@@ -853,7 +853,7 @@ def _cookSchema(desc, prefix='', schemaName='', fakeModule='', datasetName='', n
             rowdata=self.ctx.dataset[row]
             s2n,s2v=di['_schema']['name'],di['_schema']['version']
             if s2n!=self.schemaName: raise ValueError(f'Schema mismatch: source {s2n}, target {self.schemaName}')
-            if s2v!=self.schemaVersion: log.warning('Schema {s2n} version mismatch: source {s2v}, target {self.schemaVersion}')
+            if s2v!=self.schemaVersion: log.warning(f'Schema {s2n} version mismatch: source {s2v}, target {self.schemaVersion}')
             for fq,valUnit in di.items():
                 if fq=='_schema': continue
                 if fq in ret.units: # value field
@@ -1123,9 +1123,12 @@ Each parent group defines a special property ``schema_fragment`` which returns t
         super().__init__(**kw)
 
     @pydantic.validate_call
-    def openData(self,mode=typing.Optional[HeavyDataBase_ModeChoice]):
+    def openData(self,mode: typing.Optional[HeavyDataBase_ModeChoice]=None):
         '''
         Return top context for the underlying HDF5 data. The context is automatically published through Pyro5 daemon, if the :obj:`HeavyStruct` instance is also published (this is true recursively, for all subcontexts). The contexts are unregistered when :obj:`HeavyStruct.closeData` is called (directly or via context manager).
+
+        :param mode: mode to open the storage in (see :class:`mupif.heavydata.HeavyDataBase`); None for the
+            current :attr:`mode`
         '''
         self.openStorage(mode=mode)
         extant=(self.h5group in self._h5obj and 'schema' in self._h5obj[self.h5group].attrs)

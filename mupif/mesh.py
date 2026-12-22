@@ -220,12 +220,11 @@ class Mesh(baredata.BareData):
         """
         Return all cells as 2x numpy.array; each i-th row contains vertex indices for i-th cell. Does in 2 passes,
         first to determine maximum number of vertices per cell (to shape the field accordingly). For cells with less
-        vertices than the maximum, excess ones are assigned the invalid value of -1.
+        vertices than the maximum, excess ones are assigned the invalid value of -1, which readers must skip
+        (:meth:`UnstructuredMesh.makeFromHdf5group` does).
 
         :return: (cell_types,cell_vertices)
         :rtype: (numpy.array,numpy.array)
-
-        .. note:: This method has not been tested yet.
         """
         # determine the maximum number of vertices
         mnv = 0
@@ -376,6 +375,9 @@ class Mesh(baredata.BareData):
 
     def getVertexLocalizer(self):
         """
+        The vertex localizer, built on first use: an :class:`~mupif.octree.Octree` of vertex indices, inserted
+        at once (:meth:`mupif.octree.Octree.insertArrays`).
+
         :return: Returns the vertex localizer.
         :rtype: Octree
         """
@@ -389,21 +391,20 @@ class Mesh(baredata.BareData):
             mask = [(y-x) > 0.0 for x, y in zip(minc, maxc)]
             self._vertexOctree = octree.Octree(minc, size, tuple(mask))
             if debug: 
-                t0 = time.clock()
+                t0 = time.perf_counter()
                 print("Mesh: setting up vertex octree ...\nminc=", minc, "size:", size, "mask:", mask, "\n")
-            # add mesh vertices into octree
-            for iv, vertex in enumerate(self.vertices()):
-                if debug:
-                    print(f'  {iv=}, {vertex=}')
-                self._vertexOctree.insert(iv, vertex.getBBox())
+            # add mesh vertices into octree, all at once (a vertex's box is its point)
+            coords = [vertex.coords for vertex in self.vertices()]
+            self._vertexOctree.insertArrays(range(len(coords)), coords, coords)
             if debug:
-                print("done in ", time.clock() - t0, "[s]")
+                print("done in ", time.perf_counter() - t0, "[s]")
 
             return self._vertexOctree
 
     def getCellLocalizer(self):
         """
-        Get the cell localizer.
+        Get the cell localizer, built on first use: an :class:`~mupif.octree.Octree` of cell indices, with the
+        boxes of :meth:`mupif.cell.Cell.getBBox` inserted at once (:meth:`mupif.octree.Octree.insertArrays`).
 
         :return: Returns the cell localizer.
         :rtype: Octree
@@ -429,8 +430,13 @@ class Mesh(baredata.BareData):
             print('Octree ctor: ', time.time()-t0)
             print("Mesh: setting up cell octree ...\nminc=", minc, "size:", size, "mask:", mask, "\n")
         import tqdm
-        for ic, cell in enumerate(tqdm.tqdm(self.cells(), unit=' cells', total=self.getNumberOfCells())):
-            self._cellOctree.insert(ic, cell.getBBox())
+        # the boxes cell by cell (Cell.getBBox pads them), then inserted all at once
+        lls, urs = [], []
+        for cell in tqdm.tqdm(self.cells(), unit=' cells', total=self.getNumberOfCells()):
+            bb = cell.getBBox()
+            lls.append(bb.coords_ll)
+            urs.append(bb.coords_ur)
+        self._cellOctree.insertArrays(range(len(lls)), lls, urs)
         if debug:
             print("done in ", time.time() - t0, "[s]")
         return self._cellOctree
@@ -498,11 +504,16 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
         """
         Initializes the receicer according to given vertex and cell lists.
 
+        Localizers and label maps built for earlier vertices and cells are discarded.
+
         :param list vertexList: A tuple of vertices
         :param list cellList: A tuple of cells
         """
         self.vertexList = vertexList
         self.cellList = cellList
+        self._setDirty()
+        self._vertexDict = None
+        self._cellDict = None
 
 
     def copy(self) -> typing.Self:
@@ -587,70 +598,80 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
             self.__buildCellLabelMap__()
         return self._cellDict[label]
 
+    @staticmethod
+    def _mergeMode(what, own, other):
+        """
+        How :meth:`merge` matches entities (vertices or cells) of two meshes: by label if every entity of both meshes
+        has one, by concatenation if none has one.
+
+        :param str what: 'vertex' or 'cell', for messages
+        :param list own: labels of the receiver's entities
+        :param list other: labels of the other mesh's entities
+        :return: True to match by label, False to concatenate
+        :raises ValueError: some entities have labels and others do not, or a label repeats within a mesh
+        """
+        missing = sum(1 for l in own+other if l is None)
+        if missing == len(own)+len(other):
+            return False
+        if missing:
+            raise ValueError(f'Mesh.merge: {missing} of {len(own)+len(other)} {what} labels missing (merging needs a label on every {what}, or on none).')
+        for labels, which in (own, 'receiver'), (other, 'merged mesh'):
+            if len(set(labels)) != len(labels):
+                dup = sorted({l for l in labels if labels.count(l) > 1})[:5]
+                raise ValueError(f'Mesh.merge: duplicate {what} labels in the {which}: {dup}.')
+        return True
+
     @pydantic.validate_call
     def merge(self, mesh: Mesh):
         """
-        Merges receiver with a given mesh. This is based on merging mesh entities (vertices, cells) based on their
-        labels, as they refer to global IDs of each entity, that should be unique.
+        Merges receiver with a given mesh, appending the vertices and cells of *mesh*.
 
-        The procedure used here is based on creating a dictionary for every componenet from both meshes, where the key
-        is component label so that the entities with the same ID could be easily identified.
+        Vertices are matched by their labels, which refer to global IDs and must be unique: a vertex of *mesh*
+        whose label the receiver has already is not added, and cells refer to the receiver's vertex instead. Cells
+        are matched by label likewise. Meshes without labels (as loaded from files) are concatenated: all their
+        vertices and cells are added. Vertices and cells are decided separately.
 
         :param Mesh mesh: Source mesh for merging
+        :return: for each vertex of *mesh*, its index in the merged receiver; the same for each cell
+        :rtype: (list of int, list of int)
+        :raises ValueError: some entities have labels and others not, or a label repeats within a mesh
         """
-        # build vertex2local reciver map first
-        if not self._vertexDict:
+        otherVertices, otherCells = list(mesh.vertices()), list(mesh.cells())
+        byLabel = self._mergeMode('vertex', [v.label for v in self.vertexList], [v.label for v in otherVertices])
+        if byLabel:
             self.__buildVertexLabelMap__()
-        #
-        # merge vertexLists
-        #
-        if debug:
-            print("UnstructuredMesh::merge: merged vertices with label:")
-        for v in mesh.vertices():
-            if v.label in self._vertexDict:
-                if debug:
-                    print(v.label)
-            else:
-                indx = len(self.vertexList)
-                self.vertexList[indx:] = [copy.deepcopy(v)]
-                self._vertexDict[v.label] = indx
-
-        # renumber _vertexDict verices 
-        n = 0
-        # self.vertexList=[dataclasses.replace(v,number=i) for i,v in enumerate(self.vertexList)]
-        for v in self.vertexList:
-            v.number = n
-            n += 1
-        #
-        # now merge cell lists
-        #
-
-        if not self._cellDict:
+        vertexMap = []
+        for v in otherVertices:
+            if byLabel and v.label in self._vertexDict:
+                vertexMap.append(self._vertexDict[v.label])
+                continue
+            indx = len(self.vertexList)
+            vcopy = copy.deepcopy(v)
+            vcopy.number = indx
+            self.vertexList.append(vcopy)
+            vertexMap.append(indx)
+        byLabel = self._mergeMode('cell', [c.label for c in self.cellList], [c.label for c in otherCells])
+        if byLabel:
             self.__buildCellLabelMap__()
-
-        if debug:
-            print("UnstructuredMesh::merge: merged cells with label:")
-        for c in mesh.cells():
-            if c.label in self._cellDict:
-                if debug:
-                    print(c.label)
-            else:
-                # update c vertex list according to new numbering
-                updatedVertices = []
-                for v in c.getVertices():
-                    updatedVertices.append(self._vertexDict[v.label])
-                if 1:
-                    ccopy = c.copy()
-                    ccopy.vertices = tuple(updatedVertices)
-                    ccopy.mesh = self
-                else: ccopy=dataclasses.replace(c,vertices=tuple(updatedVertices),mesh=self)
-                indx = len(self.cellList)
-                self.cellList[indx:] = [ccopy]
-                self._cellDict[ccopy.label] = indx
-        print()
+        cellMap = []
+        for c in otherCells:
+            if byLabel and c.label in self._cellDict:
+                cellMap.append(self._cellDict[c.label])
+                continue
+            # the cell's vertices as indices in *mesh*, then in the receiver
+            ii = c.vertices if all(isinstance(v, (int, np.integer)) for v in c.vertices) else [v.number for v in c.vertices]
+            indx = len(self.cellList)
+            ccopy = c.copy()
+            ccopy.vertices = tuple(vertexMap[i] for i in ii)
+            ccopy.mesh = self
+            ccopy.number = indx
+            self.cellList.append(ccopy)
+            cellMap.append(indx)
         # last step: invalidate receiver
-        self._vertexOctree = None
-        self._cellOctree = None
+        self._setDirty()
+        self._vertexDict = None
+        self._cellDict = None
+        return vertexMap, cellMap
 
     def getVTKRepresentation(self):
         """
@@ -768,12 +789,13 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
                 cgt = cellGeomNameMap[cellName]
             except KeyError:
                 raise NotImplementedError("pyvtk cell type '%s' is not handled by the mupif import routine." % cellName)
-            cells.append([
+            # one cell per row of vertex indices, numbered after the cells of the previous types
+            cells.extend([
                 cell.Cell.getClassForCellGeometryType(cgt)(
                     mesh=ret,
-                    number=len(cells),
+                    number=len(cells)+i,
                     label=None,
-                    vertices=[vertices[i].number for iv in val[i]]
+                    vertices=[vertices[iv].number for iv in val[i]]
                 ) for i in range(len(val))
             ])
         ret.setup(vertexList=vertices, cellList=cells)
@@ -824,26 +846,36 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
 
         Constructs HeavyUnstructuredMesh if data are saved in that format.
 
+        The class to instantiate is named by the group's ``__module__`` and ``__class__`` attributes; it must be
+        :class:`UnstructuredMesh` or one of its subclasses defined in this process. The names are never used to
+        import a module (whose import code would run) or to reach any other object, as the file need not be trusted.
+
         :return: new instance
         :rtype: :obj:`Mesh` or its subclass
+        :raises ValueError: the group names another class
         """
         # instantiate the right Mesh subclass
-        import importlib
         from mupif.vertex import Vertex
         from mupif.cell import Cell
+        from mupif.baredata import _allSubclasses
         assert UnstructuredMesh.isHere(h5grp=h5grp)
-        klass = getattr(importlib.import_module(h5grp.attrs['__module__']), h5grp.attrs['__class__'])
+        mod, name = h5grp.attrs.get('__module__', UnstructuredMesh.__module__), h5grp.attrs.get('__class__', UnstructuredMesh.__name__)
+        for klass in [UnstructuredMesh] + _allSubclasses(UnstructuredMesh):
+            if klass.__module__ == mod and klass.__name__ == name: break
+        else:
+            raise ValueError(f'HDF5 group {h5grp.name}: mesh class {mod}.{name} refused (UnstructuredMesh or its subclass expected).')
         ret = klass()
         mvc, mct, mci = h5grp['vertex_coords'], h5grp['cell_types'], h5grp['cell_vertices']
         # construct vertices
         vertices = [Vertex(number=vi, label=None, coords=tuple(mvc[vi])) for vi in range(mvc.shape[0])]
+        # rows of cells with fewer vertices than the largest cell are padded with -1 (see getCells), which is not a
+        # vertex: index -1 would be the last vertex of the mesh
         cells = [
             Cell.getClassForCellGeometryType(mct[ci])(
                 mesh=ret,
                 number=ci,
                 label=None,
-                # vertices=tuple(mci[ci])
-                vertices=[vertices[i].number for i in mci[ci]]
+                vertices=[vertices[i].number for i in mci[ci] if i >= 0]
             ) for ci in range(mct.shape[0])
         ]
         ret.setup(vertexList=vertices, cellList=cells)
@@ -853,5 +885,8 @@ class UnstructuredMesh(Mesh,HeavyConvertible):
 # (this avoids circular import issues)
 Mesh.model_rebuild()
 UnstructuredMesh.model_rebuild()
-# call modeL-rebuild on all derived classes of Cell
-for C in cell.Cell.__subclasses__(): C.model_rebuild()
+# and on Cell and all classes derived from it (subclasses of subclasses too): newer pydantic (2.10+) needs Cell itself
+# complete as well, or validating any cell fails with "Cell is not fully defined"
+_cellClasses = [cell.Cell]
+for C in _cellClasses: _cellClasses.extend(C.__subclasses__())  # the loop visits what it appends
+for C in _cellClasses: C.model_rebuild()

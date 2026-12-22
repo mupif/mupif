@@ -19,29 +19,27 @@ class TimeStep_TestCase(unittest.TestCase):
         timestepnumber = 0
 
         with self.assertRaises(pydantic.ValidationError): 
-            istep = timestep.TimeStep(time=time, dt=dt, targetTime=time + dt, unit=None, number=timestepnumber)
+            timestep.TimeStep(time=time, dt=dt, targetTime=time + dt, unit=None, number=timestepnumber)
 
         time = 0.*mp.U.s
         with self.assertRaises(pydantic.ValidationError):
-            istep = timestep.TimeStep(time=time, dt=dt, targetTime=targetTime, unit=None, number=timestepnumber)
+            timestep.TimeStep(time=time, dt=dt, targetTime=targetTime, unit=None, number=timestepnumber)
 
         dt = .5*mp.U.s
 
         with self.assertRaises(pydantic.ValidationError):
-            istep = timestep.TimeStep(time=time, dt=dt, targetTime=targetTime, unit=None, number=timestepnumber)
+            timestep.TimeStep(time=time, dt=dt, targetTime=targetTime, unit=None, number=timestepnumber)
 
         time = 0.0
         dt = 0.5
-        targetTime = 2.0
         timestepnumber = 0
 
         # @todo what sould this do?
-        istep = timestep.TimeStep(time=time, dt=dt, targetTime=time + dt, unit=mp.U.m, number=timestepnumber)
+        timestep.TimeStep(time=time, dt=dt, targetTime=time + dt, unit=mp.U.m, number=timestepnumber)
 
     def test_getTimeIncrement(self):
         time = 0.0
         dt = 0.5
-        targetTime = 2.0
         timestepnumber = 0
 
         istep = timestep.TimeStep(time=time, dt=dt, targetTime=time + dt, unit=mp.U.s, number=timestepnumber)

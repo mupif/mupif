@@ -174,6 +174,8 @@ longer than 10 m, and ``bridge.segments[:|length["value"]>10].material.youngModu
 their materials.
 
 
+.. _sect-digital-twin-mapping:
+
 Mapping workflow inputs and outputs to the twin
 ------------------------------------------------
 
@@ -191,8 +193,20 @@ A workflow is connected to the twin by its metadata (:numref:`sect-workflow-dev`
    workflow metadata and described in its schema (:numref:`sect-schemas-doc`).
 ``EDMPath`` (in each input and output)
    The path of the value, starting with the name of a root entity, in dot notation. It addresses
-   one value: wildcards (several indices, slices) are not supported here; to map an input or output
-   to many entities, use an ``EDMList`` root.
+   one value: each attribute has at most one integer index (``segments[0]``); several indices,
+   slices and filters are not supported here, and are refused when the metadata are validated. To
+   map an input or output to many entities, use an ``EDMList`` root.
+
+When the workflow metadata are validated (when the workflow object is created, so also when the
+workflow is registered in MuPIF DB), the mapping is checked, and every broken rule is reported:
+
+* the root of each ``EDMPath`` is in ``EDMMapping``;
+* inputs and outputs on an ``EDMList`` root are ``mupif.DataList`` objects, and a mapped
+  ``mupif.DataList`` is on an ``EDMList`` root;
+* inputs are not mapped to output roots, which do not exist before the workflow has run;
+* ``createFrom`` names an input root;
+* fields and heavy structures (``mupif.Field``, ``mupif.TemporalField``, ``mupif.HeavyStruct``) are
+  not mapped (see below).
 
 Adapted from the bridge example of the 2024 paper (shortened): the workflow reads its inputs from
 the state ``BS_in`` and writes its results into ``BS_out``, a clone of ``BS_in``:
@@ -227,8 +241,9 @@ When such an execution runs, MuPIF DB:
    execution fails without starting;
 #. resolves each input by its ``EDMPath``, starting from the input root entity chosen for the
    execution, and passes it to the workflow (``set``) as the MuPIF data type given by ``Type``. A
-   ``mupif.Property`` keeps the unit of the schema: it is not converted to the ``Units`` of the
-   input;
+   ``mupif.Property`` is converted to the ``Units`` of the input (a value of 2500 mm in the twin
+   reaches an input declared in ``m`` as 2.5 m); an input without ``Units`` gets the unit of the
+   schema, and a unit of another dimension fails the execution before the workflow runs;
 #. runs the workflow on the distributed resources;
 #. creates the output roots: a ``createFrom`` root is cloned from its source. The clone is deep
    only where needed: entities on the paths of outputs (which will be modified) are copied, all

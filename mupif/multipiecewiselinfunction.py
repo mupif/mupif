@@ -32,7 +32,7 @@ class MultiPiecewiseLinFunction(data.Data):
         ])
         for k, v in defaults.items():
             if k not in metadata:
-                self.updateMetadata(dict(k=v))
+                self.updateMetadata({k: v})
 
     def setXData(self, data, unit):
         if len(self.y) == 0 or len(self.x) == len(data):

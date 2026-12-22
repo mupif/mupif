@@ -41,7 +41,16 @@ job script to a PBS/Torque or Slurm batch system (``SchedulingType.TORQUE`` / ``
 on the login node of the cluster over ``ssh`` (``ssh_login='user@cluster'``, with key
 authentication), polls its status and waits until it is done (``submit_job``,
 ``get_job_status``, ``wait_until_job_is_done``). The older module :mod:`mupif.pbs_tool` provides the
-same functions for PBS only. A model using it typically
+same functions for PBS only.
+
+The arguments of ``qsub``/``sbatch`` are best given as a list. A string is split as a shell would split it, but no
+shell interprets it: ``;``, ``$(...)`` or backquotes in a file name are plain characters, here and on the login
+node. A failed submission raises :class:`mupif.hpc_tool.HPCJobError`, and so does a job which ends without
+completing (Slurm ``CANCELLED``, ``TIMEOUT``, ``FAILED`` ...) while it is waited for. A job which the batch system
+no longer knows counts as done. When the status cannot be read (the login node or the batch system does not
+answer), it is asked again, less and less often, up to ``unknownTimeout`` seconds (default 600).
+
+A model using it typically
 
 #. writes the input files of the solver in ``solveStep`` (from the data set by ``set``),
 #. transfers them to the cluster and submits the job script,

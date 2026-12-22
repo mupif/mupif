@@ -47,7 +47,7 @@ class PiecewiseLinFunction(Function, DbDictable):
         ])
         for k, v in defaults.items():
             if k not in metadata:
-                self.updateMetadata(dict(k=v))
+                self.updateMetadata({k: v})
         if ValueType.getValueFromQuantity(x[0]) is not ValueType.Scalar:
             raise ValueError("Only Scalar X is allowed")
         if self.valueType is not ValueType.Scalar:

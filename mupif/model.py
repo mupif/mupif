@@ -79,12 +79,11 @@ class Model(data.Process,extra='allow'):
         super().__init__(**kw)
 
         (username, hostname) = pyroutil.getUserInfo()
+        # runtime state under Execution (mupif.meta.ExecutionMeta); it used to be written at the top level as well,
+        # where nobody read it, while Execution.Status stayed "Initialized". Timeout is a declaration: top level.
         defaults = dict(
-            Username=username,
-            Hostname=hostname,
-            Status='Instantiated',
-            Date_time_start =time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-            Execution = {'Status':'Instantiated'},
+            Execution = {'Status': 'Instantiated', 'Username': username, 'Hostname': hostname,
+                         'Date_time_start': time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())},
             Timeout = 0,  # no limit by default
         )
         # override defaults with user-provided metadata
@@ -172,7 +171,7 @@ class Model(data.Process,extra='allow'):
         try:
             var_field = self.get(fieldID, time, objectID=objectID)
         except Exception:
-            self.setMetadata('Status', 'Failed')
+            self._setExecutionState(Status='Failed')
             raise apierror.APIError('Error: can not obtain field')
         if hasattr(var_field, '_PyroURI'):
             return var_field._PyroURI
@@ -202,9 +201,15 @@ class Model(data.Process,extra='allow'):
         :param bool runInBackground: optional argument, defualt False. If True, the solution will run in background (in separate thread or remotely).
 
         """
-        self.setMetadata('Status', 'Running')
-        self.setMetadata('Progress', 0.)
-        
+        self._setExecutionState(Status='Running', Progress=0.)
+
+    def _setExecutionState(self, **state):
+        '''
+        Set runtime state in ``Execution`` of the metadata (validated by :class:`mupif.meta.ExecutionMeta`), e.g.
+        ``Status='Running', Progress=0.5``; other keys of ``Execution`` are kept.
+        '''
+        self.updateMetadata({'Execution': state})
+
     def wait(self):
         """
         Wait until solve is completed when executed in background.
@@ -290,11 +295,11 @@ class Model(data.Process,extra='allow'):
                 log.debug("Removing application %s from a nameServer %s" % (appName, nameServer))
                 nameServer._pyroClaimOwnership()
                 nameServer.remove(appName)
-            except Exception as e:
+            except Exception:
                 # log.warning("Cannot remove application %s from nameServer %s" % (appName, nameServer))
                 log.exception(f"Cannot remove {appName} from {nameServer}?")
                 # print("".join(Pyro5.errors.get_pyro_traceback()))
-                self.setMetadata('Status', 'Failed')
+                self._setExecutionState(Status='Failed')
                 raise
 
     @Pyro5.api.oneway  # in case call returns much later than daemon.shutdown
@@ -303,11 +308,12 @@ class Model(data.Process,extra='allow'):
         Terminates the application. Shutdowns daemons if created internally.
         """
         # print("Calling terminate() of " + self.__class__.__name__)
-        self.setMetadata('Status', 'Finished')
-        self.setMetadata('Date_time_end', time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
-        
+        self._setExecutionState(Status='Finished', Date_time_end=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
+
         # Remove application from nameServer
         # print("Removing")
+        if (stop := getattr(self, '_nsWatchStop', None)) is not None:
+            stop.set()  # removed here: not again at exit (see pyroutil.runServer)
         if self.pyroNS is not None:
             self.removeApp()
                         
@@ -382,17 +388,17 @@ class RemoteModel (object):
             self._decoratee = None
         
         if self._jobMan and self._jobID:
+            # once only: terminateJob used to be called again in "finally", with jobID None
+            jobID, self._jobID = self._jobID, None
             try:
-                log.info("RemoteApplication: Terminating jobManager job %s on %s" % (
-                    str(self._jobID), self._jobMan.getNSName()))
-                self._jobMan.terminateJob(self._jobID)
-                self._jobID = None
-            except Exception as e:
-                print(e)
-                self.setMetadata('Status', 'Failed')
-            finally:
-                self._jobMan.terminateJob(self._jobID)
-                self._jobID = None
+                log.info(f'RemoteApplication: Terminating jobManager job {jobID}')
+                try:
+                    self._jobMan.terminateJob(jobID, user=pyroutil.jobUser())
+                except TypeError:
+                    # a model server older than mupif 2.4: terminateJob(jobID) only
+                    self._jobMan.terminateJob(jobID)
+            except Exception:
+                log.exception(f'Terminating job {jobID} failed')
 
     def __del__(self):
         """

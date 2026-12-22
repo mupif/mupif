@@ -1,3 +1,5 @@
+import os
+import typing
 import typer
 import rich
 import rich.table
@@ -80,15 +82,80 @@ def schedmon(timeout:float=1):
 #
 # ns subcommands
 #
-app.add_typer(ns_app := typer.Typer(), name='ns',)
-# call "ns list" if only "ns" is given
+app.add_typer(ns_app := typer.Typer(help='The nameserver: list its entries (default), or run one'), name='ns',)
 
 
 @ns_app.callback(invoke_without_command=True)
+def ns_default(ctx: typer.Context):
+    # "ns" alone lists; the callback used to be the list command itself, so "ns <subcommand>" listed first
+    if ctx.invoked_subcommand is None:
+        list()
+
+
 @ns_app.command()
 def list():
+    'List the entries of the nameserver.'
     import mupif.monitor
     print_json_data(mupif.monitor.nsInfo())
+
+
+@ns_app.command('serve')
+def ns_serve(host: str = typer.Option('127.0.0.1', help='address to listen on (the VPN address of the host, not 0.0.0.0)'),
+             port: int = typer.Option(9090, help='port'),
+             storage: typing.Optional[str] = typer.Option(None, help='Pyro storage of the entries, e.g. sql:/path/ns.sqlite (default: in memory)'),
+             broadcast: bool = typer.Option(False, help='answer UDP broadcast lookups (on all interfaces)'),
+             threads: int = typer.Option(500, help='most connections served at once (each open proxy holds one; Pyro\'s default is 80)')):
+    '''
+    Run a nameserver, with Pyro TLS if MUPIF_SSL_* are set.
+
+    Unlike pyro5-ns, it takes its TLS configuration from MUPIF_SSL_* (as all MuPIF processes), trusting the
+    deployment's CA only, and it serves each connection in a thread of its own. Every process of the platform
+    keeps its nameserver connection open (servers, jobs, workflows, the scheduler, the monitor): with Pyro's
+    default of 80 threads, the 81st was refused ("no free workers"); the pool grows up to --threads as needed.
+    '''
+    import Pyro5, Pyro5.nameserver
+    import mupif.pyroutil
+    # a multiplex server is held up by a client that connects and sends nothing
+    Pyro5.config.SERVERTYPE = 'thread'
+    Pyro5.config.THREADPOOL_SIZE = threads
+    tls = mupif.pyroutil.tlsConfig()
+    print(f'Nameserver on {host}:{port}, TLS {"on (" + tls.cert + ")" if tls else "off"}, storage {storage or "memory"}', flush=True)
+    Pyro5.nameserver.start_ns_loop(host, port, enableBroadcast=broadcast, storage=storage)
+
+
+#
+# tls subcommands: the CA and certificates of a deployment (mupif.tlscerts)
+#
+app.add_typer(tls_app := typer.Typer(help='Certificates for Pyro TLS (MUPIF_SSL_*)'), name='tls')
+
+
+@tls_app.command('ca')
+def tls_ca(directory: str = typer.Argument(..., help='directory of the CA (ca.crt, ca.key)'),
+           name: str = typer.Option('MuPIF deployment CA', help='common name of the CA'),
+           days: int = typer.Option(3650, help='validity in days')):
+    'Create the certificate authority of a deployment.'
+    import mupif.tlscerts
+    cert, key = mupif.tlscerts.makeCA(directory, name=name, days=days)
+    print(f'CA certificate: {cert}\nCA key (keep it off the nodes): {key}')
+
+
+@tls_app.command('issue')
+def tls_issue(directory: str = typer.Argument(..., help='directory of the CA, where the certificate is written'),
+              name: str = typer.Argument(..., help='name of the node (also the file name)'),
+              host: typing.List[str] = typer.Option([], '--host', help='IP address or DNS name its daemons are reached at (repeat for more)'),
+              days: int = typer.Option(825, help='validity in days'),
+              ca: typing.Optional[str] = typer.Option(None, help='directory of the CA, if not DIRECTORY')):
+    'Issue a certificate of a node (server and client authentication).'
+    import mupif.tlscerts
+    cert, key = mupif.tlscerts.issue(directory, name, host, days=days, caDir=ca)
+    print(f'Certificate: {cert}\nKey: {key}\nOn the node: MUPIF_SSL_CERT={cert} MUPIF_SSL_KEY={key} MUPIF_SSL_CA={os.path.join(ca or directory, "ca.crt")}')
+
+
+@tls_app.command('show')
+def tls_show(cert: str = typer.Argument(..., help='PEM certificate')):
+    'Show a certificate: subject, issuer, validity, hosts.'
+    import mupif.tlscerts
+    print_json_data(mupif.tlscerts.describe(cert))
 
 
 def main():

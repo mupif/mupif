@@ -26,7 +26,7 @@ PACKAGE = os.path.join(d, 'package')
 
 MANIFEST = '''# Written by make_package.py: the image digest depends on the image built here.
 ID = "mupif-example16"
-Version = "1.0"
+Version = "1.2"
 Entrypoint = "ex16model.model:Example16Model"
 Description = "Example 16: a model in an Apptainer container image"
 RequiresHost = []

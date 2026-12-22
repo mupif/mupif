@@ -37,7 +37,9 @@ digest of the archive) and their archives in GridFS. This module talks to its RE
 Connection settings follow mupifDB's own client: the API at ``$MUPIFDB_REST_SERVER`` (default
 ``http://127.0.0.1:8005/``), the account from the JSON file ``$API_CREDENTIALS_FILE``
 (``{"username": ..., "password": ...}``). Without an account, requests are sent unauthenticated
-(the API refuses them unless it runs without authentication).
+(the API refuses them unless it runs without authentication). An account used over plain
+``http://`` with another host is warned about (password and token travel unencrypted; acceptable
+inside a VPN only), and refused with ``MUPIFDB_REQUIRE_HTTPS=1``.
 
 From the command line, see ``python -m mupif.modelpackage --help`` (``publish``, ``show``).
 """
@@ -57,7 +59,7 @@ from typing import Any, Optional, Union
 import requests
 
 from .modelpackage import (ModelPackageError, ModelPackageManifest, ModelPackageNotFound, ModelRegistry, PackageRef,
-                           RuntimeSpec, buildArchive, readArchiveManifest)
+                           RuntimeSpec, buildArchive, maxPackageBytes, readArchiveManifest)
 
 log = logging.getLogger(__name__)
 
@@ -95,10 +97,34 @@ class MupifDBClient:
         self.username = username
         self.password = password
         self.timeout = timeout
+        self._checkTransport()
         self._lock = threading.Lock()
         self._token: Optional[str] = None
         #: time.time() after which the token is renewed (a minute before it expires)
         self._tokenRenewAt = 0.
+
+    def _checkTransport(self) -> None:
+        """
+        Warn when an account would be used over plain ``http://`` with a host that is not this one: password and
+        bearer token travel unencrypted (acceptable only inside a VPN). With ``MUPIFDB_REQUIRE_HTTPS=1`` it is refused.
+
+        :raises MupifDBError: refused (``MUPIFDB_REQUIRE_HTTPS=1``)
+        """
+        import ipaddress
+        u = urllib.parse.urlparse(self.server)
+        if not self.username or u.scheme != 'http':
+            return
+        host = u.hostname or ''
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host == 'localhost'
+        if loopback:
+            return
+        msg = f'The mupifDB account {self.username} is used over plain http:// with {host}: password and token are sent unencrypted'
+        if os.environ.get('MUPIFDB_REQUIRE_HTTPS') == '1':
+            raise MupifDBError(f'{msg}; refused (MUPIFDB_REQUIRE_HTTPS=1): use an https:// URL')
+        log.warning(f'{msg}; use https://, or make sure the connection runs inside a VPN (MUPIFDB_REQUIRE_HTTPS=1 refuses it)')
 
     def url(self, path: str) -> str:
         """Return the URL of an API path (``models/...`` -> ``<server>api/models/...``)."""
@@ -112,8 +138,12 @@ class MupifDBClient:
             raise MupifDBError(f'Cannot reach the mupifDB API at {self.server}: {e}') from e
         if r.status_code != 200:
             raise MupifDBError(f'Login to the mupifDB API as {self.username} failed ({r.status_code}): {r.text[:500]}')
-        data = r.json()
-        self._token = data['access_token']
+        try:
+            data = r.json()
+            token = data['access_token']
+        except (ValueError, KeyError, TypeError) as e:
+            raise MupifDBError(f'Login to the mupifDB API as {self.username}: the answer has no access token ({type(e).__name__}: {e})') from e
+        self._token = token
         expires = data.get('expires_at')
         try:
             self._tokenRenewAt = datetime.datetime.fromisoformat(expires).timestamp() - 60 if expires else time.time() + 300
@@ -169,10 +199,12 @@ class MupifDBRegistry(ModelRegistry):
     Model packages published to mupifDB (see the module documentation).
 
     :param client: API client; default: :class:`MupifDBClient` with the default settings
+    :param maxBytes: largest archive downloaded (default :func:`mupif.modelpackage.maxPackageBytes`)
     """
 
-    def __init__(self, client: Optional[MupifDBClient] = None):
+    def __init__(self, client: Optional[MupifDBClient] = None, *, maxBytes: Optional[int] = None):
         self.client = client or MupifDBClient()
+        self.maxBytes = maxPackageBytes() if maxBytes is None else maxBytes
 
     def describe(self) -> str:
         return f'mupifDB {self.client.server}'
@@ -186,8 +218,29 @@ class MupifDBRegistry(ModelRegistry):
         return PackageRef(manifest=_manifestOfRecord(rec), digest=rec['Digest'], location=rec['GridFSID'])
 
     def download(self, ref: PackageRef) -> bytes:
-        r = self.client.request('GET', f'file/{urllib.parse.quote(ref.location, safe="")}')
-        return self.client.check(r, f'Downloading model package {ref.manifest.key()}').content
+        """
+        Download the archive of *ref*, read up to :attr:`maxBytes` (it used to read any body whole into memory: an
+        endless or huge response exhausted the server's memory).
+
+        :raises MupifDBError: the API refuses, or the archive is larger than :attr:`maxBytes`
+        """
+        what = f'Downloading model package {ref.manifest.key()}'
+        r = self.client.request('GET', f'file/{urllib.parse.quote(ref.location, safe="")}', stream=True)
+        with r:
+            self.client.check(r, what)
+            tooLarge = MupifDBError(f'{what}: larger than {self.maxBytes} bytes (MUPIF_MAX_PACKAGE_BYTES); refusing it')
+            declared = r.headers.get('Content-Length')
+            if declared is not None and declared.isdigit() and int(declared) > self.maxBytes:
+                raise tooLarge
+            data = bytearray()
+            try:
+                for chunk in r.iter_content(2**20):
+                    data += chunk
+                    if len(data) > self.maxBytes:
+                        raise tooLarge
+            except requests.RequestException as e:
+                raise MupifDBError(f'{what}: {e}') from e
+            return bytes(data)
 
     def listPackages(self, modelID: Optional[str] = None) -> list[dict[str, Any]]:
         """Return the records of the published packages (of one model ID, if given)."""

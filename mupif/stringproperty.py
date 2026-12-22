@@ -61,6 +61,7 @@ class String(data.Data, DbDictable):
 
     @staticmethod
     def from_db_dict(d):
+        DbDictable._checkClassName(d, String)
         return String(
             dataID=dataid.DataID[d['DataID']],
             value=d['Value'],  # converted to np.array in the ctor

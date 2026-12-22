@@ -79,6 +79,23 @@ class Cell(baredata.BareData):
 
     def __hash__(self): return id(self)
 
+    @pydantic.model_validator(mode='after')
+    def _checkNumberOfVertices(self):
+        """
+        A cell of a concrete geometry type must have the number of vertices of that type (for example 3 for
+        :class:`Triangle_2d_lin`); the abstract :class:`Cell` is not checked.
+
+        :raises ValueError: the number of vertices does not match the geometry type
+        """
+        try:
+            cgt = type(self).getGeometryType()
+        except NotImplementedError:
+            return self
+        expected = cellgeometrytype.cgt2numVerts.get(cgt)
+        if expected is not None and len(self.vertices) != expected:
+            raise ValueError(f'{type(self).__name__} needs {expected} vertices, got {len(self.vertices)}: {self.vertices}.')
+        return self
+
     # static attribute (cache)
     _subclasses = {}
 
@@ -370,11 +387,12 @@ class Triangle_2d_quad(Cell):
 
     def glob2loc(self, coords: NDArr2) -> NDArr3:
         """
-        Converts global coordinate to local (area) coordinate.
+        Converts global coordinate to local (area) coordinate, by Newton iterations.
 
         :param tuple coords: A coordinate in global system
-        :return: local (area) coordinate
-        :rtype: tuple
+        :return: local (area) coordinate, or None if the iterations do not converge (which can happen for a point
+            outside a curved cell)
+        :rtype: numpy.ndarray or None
         """
 
         convergence_limit = 1.e-6 * math.sqrt(self._evalArea())
@@ -398,8 +416,10 @@ class Triangle_2d_quad(Cell):
 
             # compute the corrections
             jac = self._getTransformationJacobianMtrx(lcoords_guess)
-            delta = np.linalg.solve(jac.T, res)
-            ee = jac.dot(delta)-res
+            try:
+                delta = np.linalg.solve(jac.T, res)
+            except np.linalg.LinAlgError:
+                return None  # singular mapping at the guess: no convergence
 
             # update guess
             lcoords_guess[0] = lcoords_guess[0] + delta[0]
@@ -442,6 +462,8 @@ class Triangle_2d_quad(Cell):
         :rtype: tuple
         """
         lc = self.glob2loc(point)
+        if lc is None:
+            raise ValueError(f'{type(self).__name__} {self.number}: no local coordinates found for {point}.')
         n = self._evalN(lc)
         return np.array(tuple([n[0]*vertexValues[0][i]+n[1]*vertexValues[1][i]+n[2]*vertexValues[2][i]+n[3]*vertexValues[3][i]+n[4]*vertexValues[4][i]+n[5]*vertexValues[5][i] for i in range(len(vertexValues[0]))]))
         # this is not the same... why? return np.sum(n*vertexValues,axis=0)
@@ -451,10 +473,12 @@ class Triangle_2d_quad(Cell):
         Check if a cell contains a point.
 
         :param tuple point: 1D/2D/3D position vector
-        :return: Returns True if cell contains a given point
+        :return: Returns True if cell contains a given point; False also when :meth:`glob2loc` does not converge
         :rtype: bool
         """
         ac = self.glob2loc(point)
+        if ac is None:
+            return False
 
         for li in ac:
             if li < -tolerance or li > 1.0+tolerance:

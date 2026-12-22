@@ -23,17 +23,25 @@ MuPIF is written in Python and can be used on various operating systems, making 
 * [MuPIF homepage](http://www.mupif.org)
 
 ## Prerequisites
-MuPIF requires the python interpreter, version 3.8 or newer. It has been tested on Linux / Windows systems. Network communication relies on Pyro5 module.
+MuPIF requires Python 3.11 or newer. It is tested on Linux (Python 3.11 to 3.13) and Windows (Python 3.11). Network communication relies on the Pyro5 module.
 
 ## Installation
 
-There are two options for MuPIF installation:
-* The first, recommended one, relies on Python Package Index (run as pip3 or pip) 
-* For a system wide installation (needs admin privileges): `pip3 install --upgrade git+https://github.com/mupif/mupif.git`
-* For a user space installation: `pip3 install mupif --user`
+Install the current version from GitHub (in a virtual environment, `python -m venv`, is recommended):
 
-The second option relies on the most advanced version on github:
-* ```git clone https://github.com/mupif/mupif.git mupif.git```
+    pip install --upgrade git+https://github.com/mupif/mupif.git@master
+
+Optional features are extras: `vtk` (VTK files), `numexpr` (`AnalyticalField`), `test` (the unit tests), `docs`
+(the manual), for example `pip install "mupif[vtk] @ git+https://github.com/mupif/mupif.git@master"`.
+
+For development, clone the repository and install it in editable mode, with the test dependencies:
+
+    git clone https://github.com/mupif/mupif.git
+    cd mupif
+    pip install -e ".[test]"
+    python -m pytest
+
+See the [installation chapter](https://mupif.readthedocs.io/en/latest) of the manual for details.
 
 ## License
 MuPIF has been developed at Czech Technical University by Borek Patzak and coworkers and is available under GNU Library or Lesser General Public License version 3.0 (LGPLv3).

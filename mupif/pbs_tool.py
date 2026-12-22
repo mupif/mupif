@@ -1,75 +1,34 @@
-import subprocess
-import os
-import time as timemod
+"""
+PBS/Torque jobs submitted from this machine: the functions of :class:`mupif.hpc_tool.HPCTool` for
+``SchedulingType.TORQUE`` (see there, also for how commands are run and statuses are told).
+"""
+from .hpc_tool import HPCTool, HPCJobError, SchedulingType
+
+_tool = HPCTool(SchedulingType.TORQUE)
 
 
 def check_if_job_is_done(jobid):
-    status = get_job_status(jobid=jobid)
-    print("Job %s status is %s" % (str(jobid), status))
-    if status == 'Completed' or status == 'Unknown':
-        return True
-    return False
+    """See :meth:`mupif.hpc_tool.HPCTool.check_if_job_is_done`."""
+    return _tool.check_if_job_is_done(jobid)
 
 
-def wait_until_job_is_done(jobid, checking_frequency=10.):
-    job_finished = False
-    while job_finished is False:
-        status = get_job_status(jobid=jobid)
-        print("Job %s status is %s" % (str(jobid), status))
-        if status == 'Completed' or status == 'Unknown':
-            job_finished = True
-        if job_finished is False:
-            timemod.sleep(checking_frequency)
+def wait_until_job_is_done(jobid, checking_frequency=10., timeout=None, unknownTimeout=600.):
+    """See :meth:`mupif.hpc_tool.HPCTool.wait_until_job_is_done`."""
+    return _tool.wait_until_job_is_done(jobid, checking_frequency=checking_frequency, timeout=timeout, unknownTimeout=unknownTimeout)
 
 
-def submit_job(command):
-    cmmnd = 'qsub %s' % command
-    stream = os.popen(cmmnd)
-    result = str(stream.read()).strip()
-    print("'%s'" % result)
-    if result != '':
-        return result
-    return 'Unknown'
+def submit_job(command, directory=None):
+    """
+    Submit a job: ``qsub`` with the arguments *command* (a list, or a string split like a shell does, not interpreted).
+
+    See :meth:`mupif.hpc_tool.HPCTool.submit_job`. (It used to run ``qsub <command>`` by a shell, and to return
+    ``'Unknown'`` when it failed; it raises :class:`~mupif.hpc_tool.HPCJobError` now.)
+
+    :return: the job ID
+    """
+    return _tool.submit_job(command, directory=directory)
 
 
-# This function analyzes the output of 'qstat [jobid]' command, which has the form:
-#
-# qstat 182
-# Job id              Name             Username        Time Use S Queue
-# ------------------- ---------------- --------------- -------- - ---------------
-# 182                 TestTask         user            00:00:00 Q debug
-#
 def get_job_status(jobid):
-    result = ''
-    try:
-        result = str(subprocess.check_output(['qstat', str(jobid)], shell=False, stderr=subprocess.STDOUT))
-    except subprocess.SubprocessError:
-        pass
-
-    if result != '':
-        states = {
-            'C': 'Completed',
-            'E': 'Exiting',
-            'H': 'Held',
-            'Q': 'Pending',
-            'R': 'Running',
-            'T': 'Transfering',
-            'W': 'Waiting',
-            'S': 'Suspended'
-        }
-
-        lines = result.split('\\n')
-        if len(lines) >= 3:
-            line = lines[2]
-            while '  ' in line:
-                line = line.replace('  ', ' ')
-            line = line.strip()
-            words = line.split(' ')
-            if len(words) >= 2:
-                state = words[-2]
-
-                for key, value in states.items():
-                    if state == key:
-                        return value
-
-    return 'Unknown'
+    """See :meth:`mupif.hpc_tool.HPCTool.get_job_status`."""
+    return _tool.get_job_status(jobid)

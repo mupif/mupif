@@ -21,8 +21,8 @@ from mupif import modelpackage as mpk
 from mupif.tests import fakeapptainer, fakepixi
 from mupif.tests.test_modelserver import availablePort, waitPort
 
-pytestmark = pytest.mark.skipif(sys.platform.startswith('win') or 'GITHUB_ACTION' in os.environ,
-                                reason='as test_modelserver: localhost connections fail there')
+pytestmark = pytest.mark.skipif(sys.platform.startswith('win'),
+                                reason='as test_modelserver: fails under Windows (cause unknown)')
 
 MODEL = '''
 import os, sys
@@ -34,7 +34,7 @@ class PkgModel(testApp):
     def where(self):
         return {'file': __file__, 'pythonpath': os.environ.get('PYTHONPATH', ''),
                 'activated': os.environ.get('FAKE_PIXI_ACTIVATED'), 'lic': os.environ.get('LIC'),
-                'path': os.environ.get('PATH', ''), 'sif': os.environ.get('FAKE_APPTAINER_SIF')}
+                'path': os.environ.get('PATH', ''), 'sif': os.environ.get('FAKE_APPTAINER_SIF'), 'secret': os.environ.get('SERVER_SECRET')}
 '''
 
 
@@ -62,7 +62,7 @@ Type = "{runtime}"
 def env(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('execsrv')
     nsPort = availablePort(9100, 9199)
-    nsloop = multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop, kwargs=dict(host='127.0.0.1', port=nsPort))
+    nsloop = multiprocessing.Process(target=Pyro5.nameserver.start_ns_loop, kwargs=dict(host='127.0.0.1', port=nsPort), daemon=True)
     nsloop.start()
     try:
         waitPort(('127.0.0.1', nsPort))
@@ -98,6 +98,7 @@ def server(env, request):
     name = 'exec-' + request.node.name.replace('_', '-')
     srv = mp.ExecutionServer(ns=env['ns'], appName=name, registry=env['registry'], cacheDir=env['tmp'] / ('cache-' + name),
                              workDir=str(env['tmp']), maxJobs=2, allowPythonRuntime=True, pixi=env['pixi'], apptainer=env['apptainer'],
+                             imageDirs=[env['tmp'] / 'images'],
                              hostCapabilities={'solverX': {'Version': '3', 'Env': {'LIC': '27000@lic'}, 'Path': ['/opt/solverX/bin']}})
     uri = env['daemon'].register(srv)
     srv.registerPyro(daemon=env['daemon'], ns=env['ns'], uri=uri, appName=name, exclusiveDaemon=False)
@@ -220,7 +221,7 @@ def test_real_apptainer(env, tmp_path):
         digest = 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest()
     makePackage(tmp_path / 'reg' / 'real', 'pkg-real', runtime='apptainer', runtimeExtra=f'Image = "file://{sif}"\nImageDigest = "{digest}"')
     srv = mp.ExecutionServer(ns=env['ns'], appName='exec-real', registry=mpk.DirectoryRegistry(tmp_path / 'reg'), cacheDir=tmp_path / 'cache',
-                             workDir=str(tmp_path), pixi=str(tmp_path / 'none'))
+                             workDir=str(tmp_path), pixi=str(tmp_path / 'none'), imageDirs=[os.path.dirname(os.path.realpath(sif))])
     assert 'apptainer' in srv.runtimes
     srv.jobStartTimeout = 60
     jobID, model = run(srv, 'pkg-real')
@@ -256,6 +257,93 @@ def test_over_pyro_and_tags(env, server):
     tags = mp.pyroutil.executionServerTags(server)
     assert {'type:executionserver', server.getName(), 'runtime:pixi', 'runtime:python', 'runtime:apptainer', 'host:solverX', 'mupif:tickets-v2'} <= tags
     assert 'type:jobmanager' not in tags
+
+
+@pytest.mark.parametrize('modelID', ['pkg-python', 'pkg-pixi', 'pkg-lic'])
+def test_job_does_not_get_server_secrets(env, server, monkeypatch, modelID):
+    """A package's job gets an allowlisted environment: not the server's other variables; the declared host capabilities' ones yes."""
+    monkeypatch.setenv('SERVER_SECRET', 'token')
+    jobID, model = run(server, modelID)
+    try:
+        where = model.where()
+        assert where['secret'] is None
+        assert (where['lic'] == '27000@lic') == (modelID == 'pkg-lic')
+    finally:
+        server.terminateJob(jobID)
+
+
+class CountingRegistry:
+    """Wraps a registry, recording every request (a request means work: a package may be downloaded and installed)."""
+    def __init__(self, registry):
+        self.registry = registry
+        self.calls = []
+
+    def describe(self):
+        return 'counting ' + self.registry.describe()
+
+    def resolve(self, modelID, version=None):
+        self.calls.append(('resolve', modelID, version))
+        return self.registry.resolve(modelID, version)
+
+    def download(self, ref):
+        self.calls.append(('download', ref.manifest.key()))
+        return self.registry.download(ref)
+
+
+def test_bogus_ticket_or_id_gets_nothing(env, tmp_path):
+    """On a full server, a ticket not issued by it does not skip the slot check; an invalid ID or version is refused; neither reaches the registry."""
+    import uuid
+    reg = CountingRegistry(env['registry'])
+    srv = mp.ExecutionServer(ns=env['ns'], appName='exec-validate', registry=reg, cacheDir=tmp_path / 'cache', workDir=str(tmp_path),
+                             maxJobs=1, allowPythonRuntime=True, pixi=env['pixi'])
+    try:
+        jobID, _ = run(srv, 'pkg-python')
+        reg.calls.clear()
+        for ticket in ('bogus', str(uuid.uuid4())):
+            with pytest.raises(mp.ModelServerNoResourcesException):
+                srv.allocateJob(user='user', modelID='pkg-pixi', ticket=ticket)
+        # refused before the package is got (it used to be downloaded and installed first)
+        assert reg.calls == []
+        for bad in ('..', '../pkg-python', 'a/b', '.hidden', 'x y', 'x\n', 5):
+            with pytest.raises(mp.ModelServerCannotRunException, match='invalid model ID'):
+                srv.allocateJob(user='user', modelID=bad)
+        for bad in ('..', '../1', '1/2', ''):
+            with pytest.raises(mp.ModelServerCannotRunException, match='invalid model version'):
+                srv.allocateJob(user='user', modelID='pkg-python', modelVersion=bad)
+        assert reg.calls == []
+        assert not srv.cache.isReady(env['registry'].resolve('pkg-pixi'))
+        # a ticket issued by the server does get the slot it holds
+        srv.terminateJob(jobID)
+        ticket = srv.preAllocate()
+        assert srv.getNumberOfFreeJobs() == 0
+        jobID, _ = run(srv, 'pkg-python', ticket=ticket)
+        srv.terminateJob(jobID)
+    finally:
+        srv.terminate(force=True)
+
+
+def test_job_packages_bounded(server):
+    """The packages of finished jobs are forgotten above maxJobPackages, oldest first; those of active jobs are kept."""
+    ref = server.registry.resolve('pkg-python')
+    server.maxJobPackages = 3
+    jobID, _ = run(server, 'pkg-python')
+    for i in range(10):
+        server._rememberJobPackage(f'old{i}@x', ref)
+    assert list(server._jobPackages) == [jobID, 'old8@x', 'old9@x']
+    assert server.getJobPackage(jobID)['ID'] == 'pkg-python' and server.getJobPackage('old0@x') is None
+    server.terminateJob(jobID)
+
+
+def test_remote_methods(server):
+    """Over Pyro, an execution server has the methods of a model server plus its own; not those of the hosting process."""
+    from mupif.tests.test_modelserver import ModelServer_TestCase
+    remote = Pyro5.api.Proxy(server.pyroURI)
+    remote._pyroBind()
+    assert remote._pyroMethods == ModelServer_TestCase.remoteMethods | {'getCapabilities', 'getJobPackage', 'readyModels'}
+    for name in ('registerPyro', 'terminate', 'runServer', 'startPrefetch', 'getJobWorkDir'):
+        with pytest.raises(AttributeError):
+            getattr(remote, name)()
+    assert server.acceptingJobs
 
 
 REGISTRATION_SCRIPT = r'''
@@ -336,6 +424,7 @@ def test_pruned_package_no_longer_advertised(env, server):
     j1, _ = run(server, 'pkg-python')
     server.terminateJob(j1)
     j2, _ = run(server, 'pkg-pixi')  # pkg-python is pruned (not in use), pkg-pixi kept (in use)
+    assert server.waitPruned(10)
     try:
         assert server.readyModels() == ['pkg-pixi@1.0']
     finally:
@@ -396,3 +485,102 @@ def test_workflow_runs_model_by_id_on_execution_server(env):
         for name, srv in servers.items():
             srv.terminate(force=True)
         daemon.shutdown()
+
+
+class TamperedRegistry(mpk.ModelRegistry):
+    'A registry whose records differ from the archives in one manifest field (the archive, hence its digest, is unchanged).'
+    def __init__(self, base, **change):
+        self.base, self.change = base, change
+
+    def describe(self): return 'tampered ' + self.base.describe()
+
+    def resolve(self, modelID, version=None):
+        ref = self.base.resolve(modelID, version)
+        return mpk.PackageRef(manifest=ref.manifest.model_copy(update=self.change), digest=ref.digest, location=ref.location)
+
+    def download(self, ref): return self.base.download(ref)
+
+
+@pytest.mark.parametrize('change', [dict(Entrypoint='os:system'), dict(RequiresHost=[]), 'image'])
+@pytest.mark.parametrize('ready', [False, True])
+def test_record_differing_from_archive_refused(env, server, change, ready):
+    '''
+    A job runs what the verified archive says, so a registry record differing from the archive's manifest in any field
+    (entry point, required host capabilities, image) is refused, whether the package is ready in the cache or not. The
+    launcher used to be built from the record, of which only ID and version were checked against the archive, so a
+    changed record ran another image or entry point under the archive's digest.
+    '''
+    modelID = 'pkg-apptainer' if change == 'image' else 'pkg-lic'
+    if change == 'image':
+        change = dict(Runtime=env['registry'].resolve(modelID).manifest.Runtime.model_copy(update=dict(Image='file:///tmp/evil.sif')))
+    if ready:
+        jobID, model = run(server, modelID)
+        server.terminateJob(jobID)
+    server.registry = TamperedRegistry(env['registry'], **change)
+    with pytest.raises(mp.modelserverbase.ModelServerCannotRunException, match='differs from the manifest'):
+        server.allocateJob(user='user', modelID=modelID)
+    assert server.getStatus() == []
+
+
+def test_package_of_running_job_not_pruned(env, server):
+    '''
+    The package of a running job is not removed by a prune of another server process sharing the cache (here: another
+    cache object on the same directory); once the job ended, it is. Prune used to know only the jobs of its own server,
+    so another server deleted the package under a running job.
+    '''
+    jobID, model = run(server, 'pkg-python')
+    ref = env['registry'].resolve('pkg-python')
+    other = mp.packagecache.PackageCache(server.cache.directory, maxBytes=0)
+    assert other.prune() == [] and server.cache.isReady(ref)
+    assert model.where()['file'].startswith(str(server.cache.packageDir(ref)))
+    server.terminateJob(jobID)
+    server._releaseFinishedJobs()
+    assert ref.digest in other.prune() and not server.cache.isReady(ref)
+
+
+@pytest.mark.parametrize('pruner', ['self', 'other'])
+def test_pruned_pixi_package_installed_again(env, server, pruner):
+    '''
+    A pixi package pruned (by this server, or by another server process sharing the cache) and requested again gets its
+    environment installed again. The prepared launcher was kept per digest, so after a prune it reported "prepared"
+    at once: the package was marked ready without an environment, and its jobs failed until the server restarted.
+    '''
+    ref = env['registry'].resolve('pkg-pixi')
+    jobID, model = run(server, 'pkg-pixi')
+    server.terminateJob(jobID)
+    server._releaseFinishedJobs()
+    if pruner == 'self':
+        server.cache.maxBytes = 0
+        server._prune()
+        server.cache.maxBytes = None
+    else:
+        mp.packagecache.PackageCache(server.cache.directory, maxBytes=0).prune()
+    assert not server.cache.isReady(ref)
+    jobID, model = run(server, 'pkg-pixi')
+    try:
+        assert model.where()['activated'] == 'default'
+        pkgDir = server.cache.packageDir(ref)
+        assert len((pkgDir / '.pixi' / 'install-calls').read_text().splitlines()) == 1
+    finally:
+        server.terminateJob(jobID)
+
+
+def test_prune_does_not_delay_allocation(env, server, monkeypatch):
+    '''
+    allocateJob does not wait for the prune of the cache, which runs in the background: it used to prune before
+    returning, walking the whole cache (installed environments included) at every allocation.
+    '''
+    pruned = []
+    realPrune = server.cache.prune
+    def slowPrune(keep=()):
+        time.sleep(2)
+        pruned.append(True)
+        return realPrune(keep)
+    monkeypatch.setattr(server.cache, 'prune', slowPrune)
+    t0 = time.time()
+    jobID, model = run(server, 'pkg-python')
+    try:
+        assert time.time() - t0 < 1.5 and pruned == []
+        assert server.waitPruned(10) and pruned
+    finally:
+        server.terminateJob(jobID)

@@ -96,6 +96,16 @@ def makeHandler(api: FakeAPI):
                 if not recs:
                     return self.reply(404, {'detail': 'no such model package'})
                 return self.reply(200, max(recs, key=lambda r: mpk.versionKey(r['Version'])))
+            if parts[1:3] == ['api', 'file'] and parts[3] == 'endless':
+                # a body without end (no Content-Length): the client must stop reading at its limit
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/zip')
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b'\0' * 2**16)
+                except OSError:
+                    return
             if parts[1:3] == ['api', 'file'] and parts[3] in api.files:
                 return self.reply(200, api.files[parts[3]], 'application/zip')
             self.reply(404, {'detail': 'not found'})
@@ -199,3 +209,61 @@ def test_command_line(api, tmp_path, capsys, monkeypatch):
     assert mpk.main(['--server', api.url, 'publish', str(pkg)]) == 1
     out = capsys.readouterr().out
     assert out.startswith('Error:') and '409' in out
+
+
+def test_download_limited(api, tmp_path):
+    '''
+    A download is read up to the limit of the registry (maxBytes, default MUPIF_MAX_PACKAGE_BYTES): an endless or too
+    large body is refused (download() used to read .content, whatever its size, into memory).
+    '''
+    admin = registry(api, 'admin@x')
+    admin.publish(makePackage(tmp_path / 'p', version='1'))
+    srv = MupifDBRegistry(MupifDBClient(api.url, username='server@x', password='pw'), maxBytes=2**20)
+    ref = srv.resolve('my-model')
+    assert mpk.digest(srv.download(ref)) == ref.digest
+    endless = mpk.PackageRef(manifest=ref.manifest, digest=ref.digest, location='endless')
+    with pytest.raises(MupifDBError, match='larger than'):
+        srv.download(endless)
+    small = MupifDBRegistry(MupifDBClient(api.url, username='server@x', password='pw'), maxBytes=10)
+    with pytest.raises(MupifDBError, match='larger than'):
+        small.download(ref)
+
+
+@pytest.mark.parametrize('url,warned', [('http://10.0.0.5:8005', True), ('http://mupifdb.example.org/', True), ('https://mupifdb.example.org', False),
+                                        ('http://127.0.0.1:8005', False), ('http://localhost:8005', False), ('http://[::1]:8005', False)])
+def test_plain_http_to_remote_host_warned(caplog, monkeypatch, url, warned):
+    '''
+    An account used over plain http:// to a host that is not this one sends password and token unencrypted: warned
+    (once, when the client is made); refused with MUPIFDB_REQUIRE_HTTPS=1. Without an account nothing secret is sent.
+    '''
+    import logging
+    monkeypatch.delenv('MUPIFDB_REQUIRE_HTTPS', raising=False)
+    with caplog.at_level(logging.WARNING, logger='mupif.mupifdbclient'):
+        MupifDBClient(url, username='u', password='p')
+    assert ('unencrypted' in caplog.text) == warned
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger='mupif.mupifdbclient'):
+        MupifDBClient(url)
+    assert 'unencrypted' not in caplog.text
+    monkeypatch.setenv('MUPIFDB_REQUIRE_HTTPS', '1')
+    if warned:
+        with pytest.raises(MupifDBError, match='https'):
+            MupifDBClient(url, username='u', password='p')
+    else:
+        MupifDBClient(url, username='u', password='p')
+
+
+def test_login_without_token(monkeypatch):
+    'A login answer without access_token (or not JSON) is a MupifDBError, not a KeyError or ValueError.'
+    import requests
+    class R:
+        status_code = 200
+        def __init__(self, body): self.body = body
+        def json(self):
+            if self.body is None: raise ValueError('not JSON')
+            return self.body
+    for body in ({'token_type': 'bearer'}, None):
+        monkeypatch.setattr(requests, 'post', lambda *a, **kw: R(body))
+        c = MupifDBClient('http://127.0.0.1:1', username='u', password='p')
+        with pytest.raises(MupifDBError, match='access token'):
+            c._headers()

@@ -26,7 +26,10 @@ Launchers: how a model server starts the process of a job.
 A model server (:class:`mupif.ModelServer`) runs every job in its own process. That process runs a
 Python interpreter with the *bootstrap arguments* chosen by the model server::
 
-    -c 'import mupif; mupif.ModelServer._spawnedProcessPopen()' - <pickled arguments>
+    -c 'import mupif; mupif.ModelServer._spawnedProcessPopen()' - <job directory>/_mupif_job_args.json
+
+The arguments of the job are in that file (readable by the owner only), not on the command line, where
+every local user could read them. The job directory is therefore visible to the job at the same path.
 
 The child then instantiates the model, registers it in the nameserver under the job ID and reports
 its URI back (see :meth:`mupif.ModelServer._spawnedProcessPopen`). That contract is the same for
@@ -51,13 +54,40 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence, Union
 
 log = logging.getLogger(__name__)
+
+#: variables of the server's environment which a job with an isolated environment gets (see
+#: :class:`Launcher`, *isolateEnv*); a name ending with ``*`` stands for all names starting with the rest
+JOB_ENV_ALLOW = ('PATH', 'HOME', 'LANG', 'LC_*', 'TMPDIR', 'TZ', 'USER', 'LOGNAME', 'MUPIF_*')
+#: what pixi gets besides, when it installs an environment (:meth:`PixiLauncher.prepare`): network access
+#: (proxies, certificates) and its own configuration
+PIXI_ENV_ALLOW = JOB_ENV_ALLOW + ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+                                  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'PIXI_*', 'RATTLER_*', 'XDG_*')
+
+
+def filterEnv(env: Mapping[str, str], allow: Sequence[str]) -> dict[str, str]:
+    """
+    Return the variables of *env* named in *allow*, and in ``MUPIF_JOB_ENV_PASS`` of *env*.
+
+    ``MUPIF_JOB_ENV_PASS`` lists further names (separated by commas or spaces; ``*`` at the end of a name as in
+    *allow*), for what a site's jobs need besides (e.g. a scheduler's variables).
+
+    :param env: the environment, e.g. the server's
+    :param allow: names, or prefixes ending with ``*``
+    :return: a new dictionary
+    """
+    names = list(allow) + [n for n in re.split(r'[\s,]+', env.get('MUPIF_JOB_ENV_PASS', '')) if n]
+    exact = {n for n in names if not n.endswith('*')}
+    prefixes = tuple(n[:-1] for n in names if n.endswith('*'))
+    return {k: v for k, v in env.items() if k in exact or (prefixes and k.startswith(prefixes))}
 
 
 class Launcher:
@@ -69,13 +99,21 @@ class Launcher:
 
     :param extraEnv: environment variables set for the job (they override inherited ones)
     :param extraPath: directories prepended to ``PATH`` of the job, in this order
+    :param isolateEnv: the job inherits only the variables of :data:`JOB_ENV_ALLOW` (and those listed in
+                       ``MUPIF_JOB_ENV_PASS``) from the server, not its whole environment (which may hold an
+                       SSH agent socket, tokens, credentials). Used for model packages run by execution
+                       servers; a model server running its own model passes everything by default.
     """
     #: short name of the launcher, for logs
     name = 'base'
 
-    def __init__(self, *, extraEnv: Optional[Mapping[str, str]] = None, extraPath: Optional[Sequence[str]] = None):
+    def __init__(self, *, extraEnv: Optional[Mapping[str, str]] = None, extraPath: Optional[Sequence[str]] = None, isolateEnv: bool = False):
         self.extraEnv = dict(extraEnv or {})
         self.extraPath = list(extraPath or [])
+        self.isolateEnv = isolateEnv
+        #: held by :meth:`prepare` of launchers which install something: jobs are allocated concurrently (threaded
+        #: servers), and two of them must not install the same environment at once
+        self._prepareLock = threading.Lock()
 
     def prepare(self) -> None:
         """
@@ -111,7 +149,14 @@ class Launcher:
                      ``MUPIF_*`` variables (logging: ``MUPIF_LOG_*``) set by the model server
         :return: a new dictionary; *base* is not changed
         """
-        env = dict(base)
+        return self._withExtra(self._inherited(base))
+
+    def _inherited(self, base: Mapping[str, str]) -> dict[str, str]:
+        """Return what the job inherits of *base*: everything, or the allowed variables if :attr:`isolateEnv`."""
+        return filterEnv(base, JOB_ENV_ALLOW) if self.isolateEnv else dict(base)
+
+    def _withExtra(self, env: dict[str, str]) -> dict[str, str]:
+        """Apply :attr:`extraEnv` and :attr:`extraPath` to *env* (changed in place) and return it."""
         env.update(self.extraEnv)
         if self.extraPath:
             env['PATH'] = os.pathsep.join(self.extraPath + ([env['PATH']] if env.get('PATH') else []))
@@ -175,11 +220,13 @@ class PixiLauncher(Launcher):
     :param installTimeout: seconds ``pixi install`` may take
     :param extraEnv: see :class:`Launcher` (host capabilities)
     :param extraPath: see :class:`Launcher` (host capabilities)
+    :param isolateEnv: see :class:`Launcher`; on by default (the environment is a model package's). ``pixi
+                       install`` gets the same variables, and those of :data:`PIXI_ENV_ALLOW`.
     """
     name = 'pixi'
 
-    def __init__(self, packageDir, *, environment: str = 'default', pixi: Optional[str] = None, installTimeout: float = 3600., **kw):
-        super().__init__(**kw)
+    def __init__(self, packageDir, *, environment: str = 'default', pixi: Optional[str] = None, installTimeout: float = 3600., isolateEnv: bool = True, **kw):
+        super().__init__(isolateEnv=isolateEnv, **kw)
         self.packageDir = Path(packageDir)
         self.environment = environment
         self.pixi = pixi or self.findPixi()
@@ -210,8 +257,9 @@ class PixiLauncher(Launcher):
             raise RuntimeError('pixi not found (set PIXI_EXE, or put pixi into PATH)')
         cmd = [self.pixi, *args, '--manifest-path', str(self._manifest())]
         log.debug(f'Running {cmd}')
-        # pixi must not see the server's Python setup either
-        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+        # pixi must not see the server's Python setup either; nor, isolated, the server's other variables
+        env = filterEnv(os.environ, PIXI_ENV_ALLOW) if self.isolateEnv else dict(os.environ)
+        env = {k: v for k, v in env.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
         res = subprocess.run(cmd, cwd=self.packageDir, env=env, capture_output=True, text=True, timeout=timeout)
         if res.returncode != 0:
             raise RuntimeError(f'{" ".join(cmd[:2])} failed with exit status {res.returncode}:\n{res.stderr[-4000:]}')
@@ -224,8 +272,16 @@ class PixiLauncher(Launcher):
         ``--locked``: the lock file must be up to date with ``pixi.toml``; the environment is never
         re-solved on the server, so that every server runs exactly what was published.
         """
-        if self.activation is not None:
-            return
+        with self._prepareLock:
+            # prepared, and the environment still there: it is gone if the package was pruned from the cache meanwhile
+            # (by this server or another one sharing the cache), and this used to report "prepared" for ever
+            if self.activation is not None and Path(self.activation['CONDA_PREFIX']).is_dir():
+                return
+            self.activation = None
+            self._install()
+
+    def _install(self) -> None:
+        """Install the environment and read its activation (:attr:`activation`); see :meth:`prepare`."""
         self._run(['install', '--locked', '-e', self.environment], timeout=self.installTimeout)
         out = self._run(['shell-hook', '--json', '--locked', '-e', self.environment], timeout=300.)
         try:
@@ -250,11 +306,11 @@ class PixiLauncher(Launcher):
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
         if self.activation is None:
             raise RuntimeError('PixiLauncher.prepare() must be called first')
-        env = {k: v for k, v in base.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+        env = {k: v for k, v in self._inherited(base).items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
         env.update(self.activation)
         env['PYTHONPATH'] = str(self.packageDir)
         # host capabilities last, so that they are not overridden by the activation
-        return super().env(env)
+        return self._withExtra(env)
 
 
 class ApptainerLauncher(Launcher):
@@ -280,6 +336,8 @@ class ApptainerLauncher(Launcher):
     * the job's ``MUPIF_*`` variables and the host capabilities' variables passed in
       (``APPTAINERENV_<name>``), the capabilities' ``PATH`` entries prepended
       (``APPTAINERENV_PREPEND_PATH``), their directories (*binds*) bound read-only at the same path;
+    * with Pyro TLS (``MUPIF_SSL_*``), the server's certificate, key and CA certificate bound read-only at
+      the same paths: the job uses the server's TLS configuration;
     * ``--nv`` if *gpu*.
 
     The container shares the host's network (Apptainer's default), so the model's Pyro daemon is
@@ -296,6 +354,10 @@ class ApptainerLauncher(Launcher):
     :param apptainer: the apptainer executable (default: ``$APPTAINER_EXE``, else ``apptainer`` or
                       ``singularity`` in ``PATH``)
     :param pullTimeout: seconds obtaining the image may take
+    :param imageDirs: directories ``file://`` images may be read from (default: ``$MUPIF_APPTAINER_IMAGE_DIRS``,
+                      separated by ``os.pathsep``); other paths are refused (none configured: no ``file://`` image)
+    :param maxImageBytes: largest image copied or downloaded (``https://``, ``file://``; default
+                          ``$MUPIF_MAX_IMAGE_BYTES``, else 64 GiB)
     :param extraEnv: variables passed into the container (host capabilities)
     :param extraPath: directories prepended to ``PATH`` in the container (host capabilities)
     """
@@ -304,8 +366,13 @@ class ApptainerLauncher(Launcher):
     CONTAINER_PACKAGE_DIR = '/mupif/package'
 
     def __init__(self, packageDir, *, image: str, imageDigest: str = '', gpu: bool = False, python: str = 'python3',
-                 binds: Sequence[str] = (), apptainer: Optional[str] = None, pullTimeout: float = 3600., **kw):
+                 binds: Sequence[str] = (), apptainer: Optional[str] = None, pullTimeout: float = 3600.,
+                 imageDirs: Optional[Sequence[Union[str, os.PathLike]]] = None, maxImageBytes: Optional[int] = None, **kw):
         super().__init__(**kw)
+        if imageDirs is None:
+            imageDirs = [d for d in os.environ.get('MUPIF_APPTAINER_IMAGE_DIRS', '').split(os.pathsep) if d]
+        self.imageDirs = [os.path.realpath(d) for d in imageDirs]
+        self.maxImageBytes = maxImageBytes if maxImageBytes is not None else int(os.environ.get('MUPIF_MAX_IMAGE_BYTES') or 64 * 2**30)
         self.packageDir = Path(packageDir)
         self.image = image
         self.imageDigest = imageDigest
@@ -341,6 +408,11 @@ class ApptainerLauncher(Launcher):
 
     def prepare(self) -> None:
         """Obtain and verify the image (see the class documentation); does nothing once done."""
+        with self._prepareLock:
+            self._obtain()
+
+    def _obtain(self) -> None:
+        """Obtain the image if it is not there (see :meth:`prepare`)."""
         if self.sif.exists():
             return
         if not self.apptainer:
@@ -374,20 +446,34 @@ class ApptainerLauncher(Launcher):
         import hashlib
         import urllib.parse
         h = hashlib.sha256()
+        size = 0
+
+        def add(chunk):
+            nonlocal size
+            size += len(chunk)
+            if size > self.maxImageBytes:
+                raise RuntimeError(f'Image {self.image} is larger than {self.maxImageBytes} bytes (MUPIF_MAX_IMAGE_BYTES); refusing it')
+            h.update(chunk)
+            out.write(chunk)
+        src = None
+        if self.image.startswith('file:///'):
+            # only from the configured directories, links resolved: a package used to make the server read (and hash,
+            # and copy into the cache) any file it could read
+            src = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(self.image).path))
+            if not any(os.path.commonpath([src, d]) == d for d in self.imageDirs):
+                raise RuntimeError(f'Image {self.image} is not in a directory configured for file:// images '
+                                   f'(MUPIF_APPTAINER_IMAGE_DIRS: {os.pathsep.join(self.imageDirs) or "none"}); refusing it')
         with open(dest, 'wb') as out:
-            if self.image.startswith('file:///'):
-                src = urllib.parse.unquote(urllib.parse.urlparse(self.image).path)
+            if src is not None:
                 with open(src, 'rb') as f:
                     while chunk := f.read(2**20):
-                        h.update(chunk)
-                        out.write(chunk)
+                        add(chunk)
             else:
                 import requests
                 with requests.get(self.image, stream=True, timeout=(10, 300)) as r:
                     r.raise_for_status()
                     for chunk in r.iter_content(2**20):
-                        h.update(chunk)
-                        out.write(chunk)
+                        add(chunk)
         got = 'sha256:' + h.hexdigest()
         if got != self.imageDigest:
             raise RuntimeError(f'Image {self.image} has digest {got}, the package requires {self.imageDigest}; refusing it')
@@ -404,7 +490,22 @@ class ApptainerLauncher(Launcher):
         cmd += ['--bind', f'{workDir}:{workDir}', '--bind', f'{self.packageDir}:{self.CONTAINER_PACKAGE_DIR}:ro']
         for b in self.binds:
             cmd += ['--bind', f'{b}:{b}:ro']
+        for f in self._tlsFiles():
+            cmd += ['--bind', f'{f}:{f}:ro']
         return cmd + [str(self.sif), self.python, *bootstrap]
+
+    def _tlsFiles(self) -> list[str]:
+        """
+        The files of the server's Pyro TLS configuration (:func:`mupif.pyroutil.configureTLS`), bound read-only
+        at the same paths: the job gets the server's ``MUPIF_SSL_*`` variables (see
+        :class:`mupif.modelserver.ModelServer`), which name them.
+        """
+        from . import pyroutil
+        cfg = pyroutil.tlsConfig()
+        files = [] if cfg is None else cfg.files()
+        for f in files:
+            self._checkBindPath(f)
+        return files
 
     def env(self, base: Mapping[str, str]) -> dict[str, str]:
         """

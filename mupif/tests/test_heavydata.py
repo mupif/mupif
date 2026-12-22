@@ -38,6 +38,97 @@ class Hdf5HeavyProperty_TestCase(unittest.TestCase):
         self.assertEqual(hp2.unit,mp.units.Unit('m/s'))
 
 
+    def test_02_precision(self):
+        hp=mp.Hdf5HeavyProperty.make(propID=mp.DataID.PID_Concentration,quantity=mp.Quantity(value=np.array([1e-50,1e40,1/3]),unit='m/s'),valueType=mp.ValueType.Scalar)
+        self.assertEqual(hp.dataset.dtype,np.float64)
+        self.assertEqual([float(v) for v in hp.value[:]],[1e-50,1e40,1/3])
+
+
+class Leaks_TestCase(unittest.TestCase):
+    @staticmethod
+    def _struct():
+        # a small HeavyStruct in a new temporary file
+        h=mp.HeavyStruct(mode='create',schemaName='org.mupif.sample.grain',schemasJson=sampleSchemas_json)
+        with h as grains: grains.resize(size=1)
+        return h
+
+    @unittest.skipUnless(os.path.isdir('/proc/self/fd'), 'needs /proc/self/fd')
+    def test_01_no_fd_leak(self):
+        import gc
+        def work():
+            for i in range(10):
+                h=self._struct()
+                h.cloneHandle()
+                h.openData(mode='copy-readwrite')
+                h.closeData()
+                hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+                hq.allocateDataset(shape=(3,),unit='m')
+                hq.closeData()
+        def tmpFds():
+            # descriptors open on mupif's temporary files (other descriptors, such as sockets of other tests, vary)
+            ret=0
+            for fd in os.listdir('/proc/self/fd'):
+                try: ret+=('mupif-tmp' in os.readlink(f'/proc/self/fd/{fd}'))
+                except OSError: pass  # closed meanwhile
+            return ret
+        work(); gc.collect()
+        before=tmpFds()
+        work(); gc.collect()
+        self.assertEqual(tmpFds(),before)
+
+    def test_02_temporaries_removed(self):
+        import gc
+        h=self._struct()
+        clone=h.cloneHandle()
+        paths=[h.h5path,clone.h5path]
+        h.openData(mode='copy-readwrite')
+        paths.append(h.h5path)
+        h.closeData()
+        # closing keeps the file (it can be opened again)
+        h.openData(mode='readonly'); h.closeData()
+        self.assertTrue(all(os.path.exists(p) for p in paths))
+        del h,clone; gc.collect()
+        self.assertEqual([p for p in paths if os.path.exists(p)],[])
+
+    def test_03_moved_temporary_kept(self):
+        import gc
+        with tempfile.TemporaryDirectory() as tmp:
+            hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+            hq.allocateDataset(shape=(3,),unit='m')
+            hq.closeData()
+            old=hq.h5path
+            hq.moveStorage(tmp+'/kept.h5')
+            del hq; gc.collect()
+            self.assertTrue(os.path.exists(tmp+'/kept.h5'))
+            self.assertFalse(os.path.exists(old))
+
+    def test_05_openData_default_mode(self):
+        # openData() without a mode opens in the object's mode (the default used to be a typing object)
+        h=mp.HeavyStruct(mode='create',schemaName='org.mupif.sample.grain',schemasJson=sampleSchemas_json)
+        grains=h.openData()
+        grains.resize(size=2)
+        h.closeData()
+        h.mode='readonly'
+        self.assertEqual(len(h.openData()),2)
+        h.closeData()
+
+    def test_04_repack_cleans_up(self):
+        from unittest import mock
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,),unit='m')
+        hq.closeData()
+        def fakeRepack(cmd,check):
+            # h5repack writes its output, then fails
+            with open(cmd[2],'wb') as f: f.write(b'partial')
+            raise mp.heavydata.subprocess.CalledProcessError(1,cmd)
+        with mock.patch.object(mp.heavydata.subprocess,'run',fakeRepack):
+            hq.repack()
+        self.assertFalse(os.path.exists(hq.h5path+'.~repacked~'))
+        hq.openData(mode='readonly')
+        self.assertEqual(hq.value.shape,(3,))
+        hq.closeData()
+
+
 class Hdf5Quantity_TestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -159,6 +250,29 @@ class Hdf5Quantity_TestCase(unittest.TestCase):
         self.assertEqual(hq.value[1],44)
         hq.reopenData(mode='readwrite')
         self.assertEqual(hq.value[1],44)
+    def test_22_makeFromQuantityPrecision(self):
+        # values that single precision cannot hold come back exactly
+        # (compared as Python floats: numpy would compare float32 with a float cast to float32)
+        q=mp.Quantity(value=np.array([1e-50,1e40,1/3]),unit='m/s')
+        hq=mp.Hdf5OwningRefQuantity.makeFromQuantity(q)
+        self.assertEqual(hq.dataset.dtype,np.float64)
+        self.assertEqual([float(v) for v in hq.value[:]],[1e-50,1e40,1/3])
+        # the source dtype is kept
+        q32=mp.Quantity(value=np.array([1.5,2.5],dtype='f4'),unit='m/s')
+        self.assertEqual(mp.Hdf5OwningRefQuantity.makeFromQuantity(q32).dataset.dtype,np.float32)
+        # allocating without a dtype gives double precision
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,),unit='m')
+        self.assertEqual(hq.dataset.dtype,np.float64)
+    def test_22b_allocateTwice(self):
+        # the message joined the integer shape with "×".join (TypeError instead of the message)
+        hq=mp.Hdf5OwningRefQuantity(mode='create',h5loc='/q')
+        hq.allocateDataset(shape=(3,2),unit='m')
+        with self.assertRaisesRegex(RuntimeError,'already assigned \\(shape 3×2\\)'):
+            hq.allocateDataset(shape=(3,2),unit='m')
+        with self.assertRaisesRegex(RuntimeError,'already exists \\(shape 3×2\\)'):
+            mp.heavydata.HeavyDataBase.allocateDataset(hq,h5loc='/q',shape=(1,))
+        hq.closeData()
     def test_23_toQuantity(self):
         self.hq.openData(mode='readonly')
         q=self.hq.toQuantity()
@@ -180,7 +294,6 @@ class Hdf5Quantity_TestCase(unittest.TestCase):
         p2.quantity.closeData()
         q2=mp.Hdf5OwningRefQuantity(h5path=p2.quantity.h5path,h5loc=p2.quantity.h5loc,mode='readonly')
         q2.openData() # open so that we can assign to quantity
-        q2a=q2.toQuantity() # onvert to in-memory quantity
         p3=mp.Property(propID=p2.propID,valueType=p2.valueType,quantity=q2.toQuantity())
 
         self.assertEqual(p1.value.shape,p3.value.shape)
@@ -198,7 +311,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass
+        except Exception: pass
         # this would fail under Windows:
         #  NotADirectoryError: [WinError 267] The directory name is invalid: 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\tmptwrsfaka\\grain.h5'
 
@@ -346,7 +459,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
         self.assertRaises(ValueError,lambda:mols3.inject(mols[0].getAtoms()))
     def test_09_schema_storage(self):
         C=self.__class__
-        with (hs:=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')) as grains:
+        with (hs:=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')):
             self.assertEqual(hs.getSchemaName(),'org.mupif.sample.grain')
             self.assertEqual(hs.getSchemasJson(),sampleSchemas_json)
         # data closed, should not work
@@ -417,11 +530,11 @@ class HeavyStruct_TestCase(unittest.TestCase):
             sys.stderr.write(f"There is {len(grains)} grains.\n")
             for ig,g in enumerate(grains):
                 if ig==0: C.grain_class=g.__class__
-                (molecules:=g.getMolecules()).resize(size=random.randint(5,10))
+                g.getMolecules().resize(size=random.randint(5,10))
                 sys.stderr.write(f"Grain #{ig} has {len(g.getMolecules())} molecules\n")
                 for m in g.getMolecules():
                     m.getIdentity().setMolecularWeight(random.randint(1,10)*u.yg)
-                    (atoms:=m.getAtoms()).resize(size=random.randint(5,10))
+                    m.getAtoms().resize(size=random.randint(5,10))
                     for a in m.getAtoms():
                         a.getIdentity().setElement(random.choice(['H','N','Cl','Na','Fe']))
                         a.getProperties().getTopology().setPosition((1,2,3)*u.nm)
@@ -443,7 +556,7 @@ class HeavyStruct_TestCase(unittest.TestCase):
         handle=mp.HeavyStruct(h5path=C.h5path,h5group='test',mode='readonly')
         # register the handle with daemon
         # if the parent object is registered, all nested objects should register automatically with the same daemon
-        uri0=C.daemon.register(handle)
+        C.daemon.register(handle)
         grains=handle.openData(mode='readonly')
         mol0=grains.getMolecules(0)
         atom0=mol0.getAtoms(0)
@@ -635,6 +748,19 @@ class HeavyStruct_TestCase(unittest.TestCase):
             np.testing.assert_almost_equal(valOld.value,valNew.value)
 
 
+    def test_51_schema_doc(self):
+        # the generated documentation had literal "{capitalize(key)}", "{dtype.name}", "(v)" and so on
+        import re
+        doc=mp.HeavyStruct.__doc__
+        for expected in ['``getElement()``, ``setElement(…)``','shape: ≤ 2 chars','named enumeration stored as uint8: none (0), axial (1)','nested data at ``molecule/{ROW}/``, schema ``org.mupif.sample.atom``']:
+            self.assertIn(expected,doc)
+        self.assertEqual(re.findall(r'\{(?!ROW\})[^}]*\}',doc),[])
+        schemas=json.loads(sampleSchemas_json)
+        for sch in schemas: sch['_schema']['naming']='property'
+        atomDoc=mp.heavystruct.makeSchemaRegistry(schemas)['org.mupif.sample.atom'].__doc__
+        self.assertIn('`element` [read-write]',atomDoc)
+        self.assertIn('`atomicNumber` [read-only]',atomDoc)
+
     def test_50_schema(self):
         import jsonschema
         import json
@@ -651,17 +777,16 @@ class HeavyMesh_TestCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         try: cls.tmpdir.cleanup()
-        except: pass # this would fail under Windows
+        except Exception: pass # this would fail under Windows
     @pytest.mark.timeout(60)
     def test_saveload(self):
         cls=self.__class__
         h5path=f'{cls.tmp}/01-mesh.h5'
-        xdmfPath=f'{cls.tmp}/01-mesh.xdmf'
         evalAt=(.1,.1,.1)
         with mp.HeavyUnstructuredMesh(h5path=h5path,mode='overwrite') as mesh:
             mesh.fromMeshioMesh(cls.box)
             fieldP=mesh.makeHeavyField(unit='Pa',fieldID=mp.DataID.FID_Pressure,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Scalar)
-            fieldUVW=mesh.makeHeavyField(unit='m/s',fieldID=mp.DataID.FID_Velocity,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Vector)
+            mesh.makeHeavyField(unit='m/s',fieldID=mp.DataID.FID_Velocity,fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Vector)
             fieldP.value[:]=np.linspace(0,1,mesh.getNumberOfCells())
             # mesh.writeXDMF(xdmfPath,fields=[fieldP,fieldUVW]) # this is actually not necessary
             val0=fieldP.evaluate(evalAt)
@@ -669,5 +794,116 @@ class HeavyMesh_TestCase(unittest.TestCase):
         mesh,fields=mp.HeavyUnstructuredMesh.load(h5path)
         val1=fields[0].evaluate((.1,.1,.1))
         self.assertEqual(val0,val1)
+        mesh.closeData()
+
+    def test_groupAndSeparateField(self):
+        # a mesh in a group other than '/', and a field in a file of its own
+        cls=self.__class__
+        h5path,fieldPath=f'{cls.tmp}/group.h5',f'{cls.tmp}/group-field.h5'
+        with mp.HeavyUnstructuredMesh(h5path=h5path,h5group='/sub',mode='overwrite',dim=2) as mesh:
+            # appendVertices wrote into the file's root instead of the mesh's group
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(0.,1.)]))
+            mesh.appendCells(types=[mp.cellgeometrytype.CGT.TRIANGLE_1],conn=np.array([[0,1,2]]))
+            self.assertEqual((mesh.getNumberOfVertices(),mesh.getNumberOfCells()),(3,1))
+            # a field with h5path always failed (unit given before the dataset existed)
+            f=mesh.makeHeavyField(unit='Pa',fieldID=mp.DataID.FID_Pressure,fieldType=mp.FieldType.FT_vertexBased,valueType=mp.ValueType.Scalar,h5path=fieldPath)
+            f.value[:]=[1e-50,1e40,1/3]
+            self.assertEqual(f.quantity.unit,mp.U.Pa)
+            self.assertEqual(f.quantity.dataset.dtype,np.float64)
+            self.assertEqual([float(v) for v in f.value[:]],[1e-50,1e40,1/3])
+            f.quantity.closeData()
+        mesh=mp.HeavyUnstructuredMesh.load(h5path,h5loc='/sub')[0]
+        self.assertEqual((mesh.getNumberOfVertices(),mesh.getNumberOfCells()),(3,1))
+        mesh.closeData()
+
+    def test_localizerBoxes(self):
+        # the boxes computed from the connectivity are those of Cell.getBBox, for cells of several types
+        cls=self.__class__
+        CGT=mp.cellgeometrytype.CGT
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/boxes.h5',mode='overwrite',dim=2) as mesh:
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(1.,1.),(0.,1.),(2.,0.),(2.,2.),(3.,0.)]))
+            mesh.appendCells(types=[CGT.QUAD,CGT.TRIANGLE_1,CGT.TRIANGLE_1,CGT.QUAD],conn=[[0,1,2,3],[1,4,2],[4,6,5],[1,4,5,2]])
+            verts=np.array(mesh._h5grp[mesh.GRP_VERTS])
+            conn=np.array(mesh._h5grp[mesh.GRP_CELL_CONN])
+            offsets=np.array(mesh._h5grp[mesh.GRP_CELL_OFFSETS])
+            mn,mx=mesh._cellBBoxes(verts,conn,offsets)
+            for i in range(mesh.getNumberOfCells()):
+                bb=mesh.getCell(i).getBBox()
+                np.testing.assert_array_equal(mn[i],bb.coords_ll)
+                np.testing.assert_array_equal(mx[i],bb.coords_ur)
+            loc=mesh.getCellLocalizer()
+            self.assertEqual(loc.getItemsInBBox(mp.BBox((2.5,.2),(2.5,.2))),{2})
+            self.assertEqual(loc.getItemsInBBox(mp.BBox((1.,.5),(1.,.5))),{0,1,3})
+
+    def test_vertexLocalizer(self):
+        # the vertex localizer is built from the vertex array, not vertex by vertex (getVertex), in 2D and 3D,
+        # and finds what brute force finds
+        from unittest import mock
+        cls=self.__class__
+        rng=np.random.default_rng(0)
+        for dim in (2,3):
+            with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/vloc{dim}.h5',mode='overwrite',dim=dim) as mesh:
+                verts=rng.random((3000,dim))
+                mesh.appendVertices(verts)
+                with mock.patch.object(mp.HeavyUnstructuredMesh,'getVertex',side_effect=AssertionError('read one by one')):
+                    loc=mesh.getVertexLocalizer()
+                for q in rng.random((20,dim)):
+                    expect=set(np.nonzero(np.all((verts>=q-.1)&(verts<=q+.1),axis=1))[0].tolist())
+                    self.assertEqual(loc.getItemsInBBox(mp.BBox(tuple(q-.1),tuple(q+.1))),expect)
+                self.assertIs(mesh.getVertexLocalizer(),loc)
+
+    def test_appendDropsLocalizers(self):
+        # appending vertices or cells drops the localizers built so far: they would not know the new items
+        cls=self.__class__
+        CGT=mp.cellgeometrytype.CGT
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/append.h5',mode='overwrite',dim=2) as mesh:
+            mesh.appendVertices(np.array([(0.,0.),(1.,0.),(1.,1.),(0.,1.)]))
+            mesh.appendCells(types=[CGT.QUAD],conn=[[0,1,2,3]])
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((.5,.5),(.5,.5))),{0})
+            self.assertEqual(mesh.getVertexLocalizer().getItemsInBBox(mp.BBox((.9,.9),(1.1,1.1))),{2})
+            mesh.appendVertices(np.array([(2.,0.),(2.,1.)]))
+            self.assertEqual(mesh.getVertexLocalizer().getItemsInBBox(mp.BBox((1.9,.9),(2.1,1.1))),{5})
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((1.5,.5),(1.5,.5))),set())
+            mesh.appendCells(types=[CGT.QUAD],conn=[[1,4,5,2]])
+            self.assertEqual(mesh.getCellLocalizer().getItemsInBBox(mp.BBox((1.5,.5),(1.5,.5))),{1})
+
+    @pytest.mark.timeout(120)
+    def test_localizerSpeed(self):
+        # the localizer of ~5000 cells is built in less time than reading the boxes of a tenth of them cell by cell,
+        # which is what the build used to do (about 20 min for 1M cells)
+        import time
+        cls=self.__class__
+        with mp.HeavyUnstructuredMesh(h5path=f'{cls.tmp}/speed.h5',mode='overwrite') as mesh:
+            mesh.fromMeshioMesh(mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.058))
+        mesh=mp.HeavyUnstructuredMesh.load(f'{cls.tmp}/speed.h5')[0]
+        n=mesh.getNumberOfCells()
+        self.assertGreater(n,4500)
+        t0=time.perf_counter()
+        for i in range(n//10): mesh.getCell(i).getBBox()
+        perCell=time.perf_counter()-t0
+        t0=time.perf_counter()
+        loc=mesh.getCellLocalizer()
+        build=time.perf_counter()-t0
+        self.assertLess(build,perCell,f'build {build:.3f}s, {n//10} cells read one by one {perCell:.3f}s')
+        self.assertEqual(loc.getItemsInBBox(mp.BBox((.99,.99,.99),(.99,.99,.99))),{n-1})
+        mesh.closeData()
+
+    def test_heavyFieldPrecision(self):
+        cls=self.__class__
+        box=mp.demo.make_meshio_box_hexa(dim=(1,1,1),sz=.5)
+        values=[1e-50,1e40,1/3,2/3,1e-300,1e300,-1/7,0.]
+        h5path=f'{cls.tmp}/precision.h5'
+        with mp.HeavyUnstructuredMesh(h5path=h5path,mode='overwrite') as mesh:
+            mesh.fromMeshioMesh(box)
+            self.assertEqual(mesh.getNumberOfCells(),len(values))
+            kw=dict(fieldType=mp.FieldType.FT_cellBased,valueType=mp.ValueType.Scalar,unit='Pa')
+            f64=mesh.makeHeavyField(fieldID=mp.DataID.FID_Pressure,**kw)
+            f32=mesh.makeHeavyField(fieldID=mp.DataID.FID_Temperature,dtype='f4',**kw)
+            f64.value[:]=values
+            self.assertEqual(f64.quantity.dataset.dtype,np.float64)
+            self.assertEqual(f32.quantity.dataset.dtype,np.float32)
+        mesh,fields=mp.HeavyUnstructuredMesh.load(h5path)
+        byID={f.fieldID:f for f in fields}
+        self.assertEqual([float(v) for v in byID[mp.DataID.FID_Pressure].value[:]],values)
         mesh.closeData()
 

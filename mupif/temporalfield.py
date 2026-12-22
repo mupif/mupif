@@ -1,5 +1,6 @@
 from .data import Data
-from .field import Field, FieldType
+from .baredata import BareData
+from .field import Field, FieldType, hdf5ReadUnitTime
 from .units import Quantity
 from .heavydata import HeavyDataBase
 from .mesh import UnstructuredMesh
@@ -8,66 +9,118 @@ from .mupifquantity import ValueType
 import pydantic
 import astropy.units as au
 import typing
-import pickle
 import Pyro5.api
 import numpy as np
 import os.path
 
 
-class _FieldLocation(pydantic.BaseModel):
+class _FieldLocation(BareData):
+    """Where a field of a :class:`TemporalField` is stored: the HDF5 paths (or file names) of the field and its mesh."""
     field: str
     mesh: str
 
+    def __getitem__(self, key):
+        # dictionary access, as when the location was a dict
+        return getattr(self, key)
 
-class _FieldMetadata(pydantic.BaseModel):
+
+class _FieldMetadata(BareData):
+    """Metadata of one field of a :class:`TemporalField`."""
     model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+    #: time of the field
     time: au.Quantity
+    #: where the field is stored
     location: _FieldLocation
+    #: metadata given by the user to :meth:`TemporalField.addField`
     user: dict = pydantic.Field(default_factory=dict)
 
+    @pydantic.model_validator(mode='before')
+    @classmethod
+    def _legacyLoc(cls, v):
+        # the location used to be stored under 'loc'
+        if isinstance(v, dict) and 'loc' in v and 'location' not in v:
+            v = dict(v)
+            v['location'] = v.pop('loc')
+        return v
+
     @pydantic.field_validator("time")
+    @classmethod
     def time_validator(cls, v):
-        t = au.Unit(v)
-        t.to(au.s)  # raises exception if not time dimension
-        return t
+        q = au.Quantity(v)
+        q.to(au.s)  # raises exception if not time dimension
+        return q
+
+    def __getitem__(self, key):
+        # dictionary access ('time', 'user', 'location' or the former 'loc'), as when the metadata were a dict
+        return getattr(self, 'location' if key == 'loc' else key)
 
 
 @Pyro5.api.expose
 class TemporalField(Data):
+    """
+    Fields of the same quantity at several times, stored in HDF5 (see :class:`DirTemporalField` and
+    :class:`SingleFileTemporalField`). Fields are read when first needed and cached.
+    """
+    #: one entry per stored field
     fieldMeta: typing.List[_FieldMetadata] = []
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._cache={}
     def timeList(self) -> typing.List[Quantity]:
-        return [md['time'] for md in self.fieldMeta]
-    def timeMetadata(self, time, epsTime=0.0*au.s) -> dict:
-        mmd=[md for md in self.fieldMeta if np.abs(md['time']-time)<=epsTime]
-        if len(mmd)>=2: raise ValueError('Ambiguous time specification {time} with given eps={eps} ({len(mmd)} fields matching).')
-        assert len(mmd)<2
+        """
+        :return: times of the stored fields
+        :rtype: list of astropy.units.Quantity
+        """
+        return [md.time for md in self.fieldMeta]
+    def timeMetadata(self, time, epsTime=0.0*au.s) -> typing.Optional[_FieldMetadata]:
+        """
+        Metadata of the field stored for *time*.
+
+        :param time: the time
+        :param epsTime: tolerance: a field whose time differs from *time* by at most *epsTime* matches
+        :return: metadata of the matching field (its ``time``, ``location`` and ``user`` metadata), None if none matches
+        :raises ValueError: more than one field matches
+        """
+        mmd=[md for md in self.fieldMeta if np.abs(md.time-time)<=epsTime]
+        if len(mmd)>=2: raise ValueError(f'Ambiguous time specification {time} with given eps={epsTime} ({len(mmd)} fields matching).')
         if len(mmd)==1: return mmd[0]
         return None
     def getField(self, time: Quantity, epsTime=0.0*au.s):
-        # don't fetch field we already have
-        if time in self._cache:
-            return self._cache[time]
+        """
+        The field stored for *time* (read on first use, then cached).
+
+        :param time: the time
+        :param epsTime: tolerance, see :meth:`timeMetadata`
+        :rtype: Field
+        :raises ValueError: no field (or more than one) is stored for *time*
+        """
         # get metadata, raise exception if no data for given time
-        md = self.timeMetadata(time)
+        md = self.timeMetadata(time, epsTime=epsTime)
         if md is None:
             raise ValueError(f'Field not defined for time {time}')
-        # construct field from location
-        self._cache[time] = self._field_make_from_loc(md['loc'])
-        return self._cache[time]
+        # don't fetch field we already have
+        if md.time not in self._cache:
+            # construct field from location
+            self._cache[md.time] = self._field_make_from_loc(md.location)
+        return self._cache[md.time]
 
     def getCachedTimes(self):
         return set(self._cache.keys())
     def evaluate(self,time: Quantity, positions, eps: float=0.0, epsTime=0.0*au.s):
         return self.getField(time,epsTime=epsTime).evaluate(positions=positions,eps=eps)
     def addField(self,field,userMetadata):
+        """
+        Store *field*, at its time.
+
+        :param Field field: the field
+        :param dict userMetadata: metadata kept with the field (see :meth:`timeMetadata`)
+        :raises ValueError: a field is stored for that time already
+        """
         time=field.getTime()
         if self.timeMetadata(time): raise ValueError(f'Field already saved for time {time}')
         loc=self._field_save_return_loc(field) # TODO: save userMetadata to the container redundantly
-        self.fieldMeta.append({'time':time,'loc':loc,'user':userMetadata})
+        self.fieldMeta.append(_FieldMetadata(time=time,location=loc,user=userMetadata))
     def _field_make_from_loc(self,loc):
         fieldGrp,meshGrp=self._loc_to_h5_groups(loc)
         return Field.makeFromHdf5_groups(fieldGrp=fieldGrp,meshGrp=meshGrp,heavy=True)
@@ -79,8 +132,8 @@ class DirTemporalField(TemporalField):
     def _loc_to_h5_groups(self, loc):
         import h5py
         return (
-            h5py.File(f'{self.dir}/field/{loc["field"]}', 'r'),
-            h5py.File(f'{self.dir}/mesh/{loc["mesh"]}', 'r')
+            h5py.File(f'{self.dir}/field/{loc.field}', 'r'),
+            h5py.File(f'{self.dir}/mesh/{loc.mesh}', 'r')
         )
 
     def _field_save_return_loc(self, field):
@@ -94,7 +147,7 @@ class SingleFileTemporalField(TemporalField,HeavyDataBase):
         self._cache={} # hack
     def _loc_to_h5_groups(self,loc):
         self._ensureData()
-        return (self._h5obj[loc["field"]],self._h5obj[loc["mesh"]])
+        return (self._h5obj[loc.field],self._h5obj[loc.mesh])
     def _field_save_return_loc(self,field):
         import h5py
         if not isinstance(field.getMesh(),UnstructuredMesh): raise RuntimeError('Field\'s mesh must be an UnstructuredMesh (not a {field.getMesh().__class__.__module__}.{field.getMesh().__class__.__name__}')
@@ -105,7 +158,7 @@ class SingleFileTemporalField(TemporalField,HeavyDataBase):
             HeavyUnstructuredMesh.fromMeshioMesh_static(self._h5obj.create_group(mLoc),field.getMesh().toMeshioMesh())
         mg=self._h5obj[mLoc]
         fg=self._h5obj.create_group(fLoc)
-        loc=field.toHdf5Group(fg,meshLink=h5py.SoftLink(mg.name))
+        field.toHdf5Group(fg,meshLink=h5py.SoftLink(mg.name))
         return {'field':fLoc,'mesh':mLoc}
 
     # this is not useful over Pyro (the Proxy defines its own context manager) but handy for local testing
@@ -113,13 +166,24 @@ class SingleFileTemporalField(TemporalField,HeavyDataBase):
         self.openData(mode=self.mode)
         return self
     def __exit__(self, exc_type, exc_value, traceback): self.closeData()
-    def openData(self,mode=typing.Optional[HeavyDataBase.ModeChoice]):
+    def openData(self,mode: typing.Optional[HeavyDataBase.ModeChoice]=None,allowPickle: bool=False):
+        '''
+        Open the HDF5 file and read the times of the fields it contains.
+
+        :param mode: mode to open the file in (see :class:`HeavyDataBase`); None for :attr:`mode`
+        :param bool allowPickle: accept times stored pickled, as in files written by mupif before 2.4; unpickling runs
+            code chosen by whoever wrote the file, so only use it for trusted files (see :func:`field.hdf5ReadUnitTime`)
+        :raises ValueError: a time is stored pickled and *allowPickle* is not set
+        '''
         self.openStorage(mode=mode)
         if 'fields' in self._h5obj:
+            # fields known already (added before, or read when the file was open before) are not added twice
+            known={md.location.field.lstrip('/') for md in self.fieldMeta}
             for f in self._h5obj['fields']:
                 grp=self._h5obj['fields'][f]
-                print(f'{grp.name=}')
-                self.fieldMeta.append({'time':pickle.loads(grp.attrs['time'].tobytes()),'loc':{'field':grp.name,'mesh':grp.name+'/mesh'}})
+                if grp.name.lstrip('/') in known: continue
+                time=hdf5ReadUnitTime(grp,allowPickle=allowPickle)[1]
+                self.fieldMeta.append(_FieldMetadata(time=time,location={'field':grp.name,'mesh':grp.name+'/mesh'}))
     def writeXdmf(self,xdmf=None,timeUnit=au.s):
         self._ensureData()
         from pathlib import Path

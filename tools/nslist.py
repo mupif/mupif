@@ -25,7 +25,6 @@ def main():
     nshost = '172.30.0.1'
     nsport = 9090
     hkey = 'mupif-secret-key'
-    debug = False
 
     try:
         opts, args = getopt.getopt(sys.argv[1:], "n:r:k:d")
@@ -43,7 +42,7 @@ def main():
         elif o in ("-r",):
             nsport = int(a)
         elif o in ("-d",):
-            debug = True
+            pass  # accepted for compatibility, no effect
     
         else:
             assert False, "unhandled option"

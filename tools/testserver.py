@@ -44,7 +44,7 @@ if __name__ == "__main__":
 
     try:
         opts, args = getopt.getopt(sys.argv[1:], "r:")
-    except getopt.GetoptError as err:
+    except getopt.GetoptError:
         # print help information and exit:
         # log.exception(err)
         usage()

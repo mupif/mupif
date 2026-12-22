@@ -1,12 +1,13 @@
 """Tests of :mod:`mupif.launcher`: command lines and environments of job processes."""
 
 import os
+import re
 import sys
 
 from mupif.launcher import Launcher, LocalPythonLauncher
 
 
-BOOTSTRAP = ['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', b'pickled']
+BOOTSTRAP = ['-c', 'import mupif; mupif.ModelServer._spawnedProcessPopen()', '-', '/work/_mupif_job_args.json']
 
 
 def test_local_python_command_uses_server_interpreter():
@@ -88,6 +89,24 @@ def test_pixi_prepare_installs_once_and_activates(tmp_path, pkg):
 
 
 @needsPosixFake
+def test_pixi_prepare_concurrent_and_after_removal(tmp_path, pkg):
+    '''
+    Concurrent prepare() calls (allocations of a threaded server) install once; a prepared launcher whose environment
+    was removed (its package pruned) installs again instead of reporting it prepared.
+    '''
+    import shutil, threading
+    la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path))
+    threads = [threading.Thread(target=la.prepare) for _ in range(4)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    calls = pkg / '.pixi' / 'install-calls'
+    assert len(calls.read_text().splitlines()) == 1
+    shutil.rmtree(pkg / '.pixi')
+    la.prepare()
+    assert len(calls.read_text().splitlines()) == 1 and os.path.exists(la.python())
+
+
+@needsPosixFake
 def test_pixi_install_failure_reported(tmp_path, pkg):
     (pkg / 'FAIL').write_text('')
     la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path))
@@ -135,8 +154,10 @@ def test_model_server_gives_launcher_job_env_and_work_dir(tmp_path):
     srv._discardJob = lambda proc, jobID: None
     with pytest.raises(RuntimeError):
         srv._allocateJob('user', remoteLogUri='PYRO:log@h:1', spec=ModelServer.JobSpec(appClass=testApp.testApp, launcher=srv.launcher))
-    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': 'DEBUG', 'MUPIF_LOG_PROCESSNAME': '1@rec'}
-    assert seen['workDir'] == srv.getJobWorkDir('1@rec')
+    jobID = seen['env']['MUPIF_LOG_PROCESSNAME']
+    assert re.fullmatch(r'1-[0-9a-f]{8}@rec', jobID)
+    assert seen['env'] == {'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'MUPIF_LOG_LEVEL': os.environ.get('MUPIF_LOG_LEVEL', 'INFO'), 'MUPIF_LOG_PROCESSNAME': jobID}
+    assert seen['workDir'] == srv.getJobWorkDir(jobID)
 
 
 # --- ApptainerLauncher, with the fake apptainer of mupif.tests.fakeapptainer
@@ -191,17 +212,53 @@ def test_apptainer_sif_file_verified(tmp_path, pkg, fakeApptainer):
     sif.parent.mkdir()
     sif.write_bytes(b'SIF image content')
     good = 'sha256:' + hashlib.sha256(b'SIF image content').hexdigest()
-    la = ApptainerLauncher(pkg, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1])
+    la = ApptainerLauncher(pkg, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1], imageDirs=[sif.parent])
     la.prepare()
     assert la.sif.read_bytes() == b'SIF image content'
     # changed on the shared file system since it was published: refused, nothing kept
     other = tmp_path / 'pkg2'
     other.mkdir()
     sif.write_bytes(b'tampered')
-    la2 = ApptainerLauncher(other, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1])
+    la2 = ApptainerLauncher(other, image=f'file://{sif}', imageDigest=good, apptainer=fakeApptainer[1], imageDirs=[sif.parent])
     with pytest.raises(RuntimeError, match='refusing'):
         la2.prepare()
     assert not la2.sif.exists() and list(la2.sif.parent.iterdir()) == []
+
+
+@needsLinuxApptainer
+def test_apptainer_file_images_only_from_configured_dirs(tmp_path, pkg, fakeApptainer, monkeypatch):
+    '''
+    A file:// image is read only from the directories the server configures (imageDirs, MUPIF_APPTAINER_IMAGE_DIRS); any
+    other path is refused without being read (a package used to make the server read, copy and hash any file it could
+    read, e.g. file:///etc/passwd). A link out of a configured directory is refused too.
+    '''
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (shared / 'escape.sif').symlink_to('/etc/passwd')
+    for image, dirs in [('file:///etc/passwd', [shared]), (f'file://{shared}/../pkg/x.sif', [shared]), (f'file://{shared}/escape.sif', [shared]),
+                        (f'file://{shared}/m.sif', [])]:
+        la = ApptainerLauncher(pkg, image=image, imageDigest='sha256:' + H, apptainer=fakeApptainer[1], imageDirs=dirs)
+        with pytest.raises(RuntimeError, match='not in a directory configured'):
+            la.prepare()
+        assert not la.sif.exists()
+    (shared / 'm.sif').write_bytes(b'SIF')
+    monkeypatch.setenv('MUPIF_APPTAINER_IMAGE_DIRS', str(shared))
+    la = ApptainerLauncher(pkg, image=f'file://{shared}/m.sif', imageDigest='sha256:' + hashlib.sha256(b'SIF').hexdigest(), apptainer=fakeApptainer[1])
+    la.prepare()
+    assert la.sif.read_bytes() == b'SIF'
+
+
+@needsLinuxApptainer
+def test_apptainer_image_size_limited(tmp_path, pkg, fakeApptainer):
+    'An image larger than maxImageBytes is refused while it is copied (or downloaded); nothing is kept.'
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (shared / 'big.sif').write_bytes(b'x' * 5000)
+    la = ApptainerLauncher(pkg, image=f'file://{shared}/big.sif', imageDigest='sha256:' + H, apptainer=fakeApptainer[1],
+                           imageDirs=[shared], maxImageBytes=1000)
+    with pytest.raises(RuntimeError, match='larger than'):
+        la.prepare()
+    assert not la.sif.exists() and list(la.sif.parent.iterdir()) == []
 
 
 @needsLinuxApptainer
@@ -234,3 +291,42 @@ def test_apptainer_job_runs(tmp_path, pkg, fakeApptainer):
     out = subprocess.run(la.command(['-c', code], workDir=str(tmp_path)), env=la.env(dict(os.environ, SECRET='s', MUPIF_LOG_LEVEL='INFO')),
                          capture_output=True, text=True)
     assert out.stdout.split() == [str(pkg), 'x', 'None', 'INFO'], out.stderr
+
+
+# --- isolated job environments
+
+SERVER_ENV = {'PATH': '/usr/bin', 'HOME': '/home/u', 'LANG': 'C.UTF-8', 'LC_ALL': 'C', 'TMPDIR': '/tmp/x', 'MUPIF_LOG_PYRO': 'PYRO:log@h:1',
+              'SECRET': 'x', 'SSH_AUTH_SOCK': '/run/agent', 'AWS_SECRET_ACCESS_KEY': 'k', 'HTTPS_PROXY': 'http://user:pw@proxy:3128',
+              'SLURM_JOB_ID': '7', 'OMP_NUM_THREADS': '4', 'PYTHONPATH': '/server/site'}
+
+
+def test_isolated_env_keeps_only_allowed_variables():
+    from mupif.launcher import filterEnv, JOB_ENV_ALLOW
+    env = Launcher(isolateEnv=True, extraEnv={'LM_LICENSE_FILE': '27000@lic'}, extraPath=['/opt/a/bin']).env(SERVER_ENV)
+    assert env == {'PATH': '/opt/a/bin' + os.pathsep + '/usr/bin', 'HOME': '/home/u', 'LANG': 'C.UTF-8', 'LC_ALL': 'C', 'TMPDIR': '/tmp/x',
+                   'MUPIF_LOG_PYRO': 'PYRO:log@h:1', 'LM_LICENSE_FILE': '27000@lic'}
+    # not isolated (a model server's own model): everything, as before
+    assert Launcher().env(SERVER_ENV) == SERVER_ENV
+    # more names, from the server's MUPIF_JOB_ENV_PASS
+    passed = filterEnv(dict(SERVER_ENV, MUPIF_JOB_ENV_PASS='SLURM_*, OMP_NUM_THREADS'), JOB_ENV_ALLOW)
+    assert passed['SLURM_JOB_ID'] == '7' and passed['OMP_NUM_THREADS'] == '4' and 'SECRET' not in passed
+
+
+@needsPosixFake
+def test_pixi_isolated_by_default(tmp_path, pkg, monkeypatch):
+    seen = []
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **kw: (seen.append(kw['env']), run(cmd, **kw))[1])
+    for k, v in SERVER_ENV.items():
+        if k not in ('PATH', 'HOME', 'TMPDIR'):
+            monkeypatch.setenv(k, v)
+    la = PixiLauncher(pkg, pixi=fakepixi.install(tmp_path), extraEnv={'LIC': 'x'})
+    la.prepare()
+    # pixi install: the allowed variables and network access, nothing else
+    for env in seen:
+        assert 'SECRET' not in env and 'SSH_AUTH_SOCK' not in env and 'PYTHONPATH' not in env
+        assert env['HTTPS_PROXY'] == SERVER_ENV['HTTPS_PROXY']
+    env = la.env(SERVER_ENV)
+    assert not {'SECRET', 'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY', 'HTTPS_PROXY', 'SLURM_JOB_ID'} & set(env)
+    assert env['LIC'] == 'x' and env['MUPIF_LOG_PYRO'] == 'PYRO:log@h:1' and env['PYTHONPATH'] == str(pkg)
+    assert 'SECRET' in PixiLauncher(pkg, pixi=la.pixi, isolateEnv=False)._inherited(SERVER_ENV)
