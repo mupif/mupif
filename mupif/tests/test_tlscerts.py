@@ -22,7 +22,7 @@ def ca(tmp_path):
 
 
 def handshake(serverCert, serverKey, clientCert, clientKey, caFile, host='127.0.0.1', checkHostname=True):
-    'A TLS handshake over loopback, client certificate required; return (server peer cert, client error or None).'
+    'A TLS handshake over loopback, client certificate required; return (server peer cert, client error, server error), errors None on success.'
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     sctx.load_cert_chain(serverCert, serverKey)
     sctx.load_verify_locations(cafile=caFile)
@@ -46,14 +46,17 @@ def handshake(serverCert, serverKey, clientCert, clientKey, caFile, host='127.0.
     t = threading.Thread(target=serve, daemon=True)
     t.start()
     try:
-        with socket.create_connection(lsock.getsockname()) as raw, cctx.wrap_socket(raw, server_hostname=host) as c:
+        # suppress_ragged_eofs=False: a refused client may see the connection close before the server's alert
+        # arrives (Windows); that must raise SSLEOFError, not read as an empty message
+        with socket.create_connection(lsock.getsockname()) as raw, \
+                cctx.wrap_socket(raw, server_hostname=host, suppress_ragged_eofs=False) as c:
             assert c.recv(2) == b'ok'
         error = None
     except (ssl.SSLError, OSError) as e:
         error = e
     t.join(10)
     lsock.close()
-    return result.get('peer'), error
+    return result.get('peer'), error, result.get('serverError')
 
 
 def test_ca_files(ca):
@@ -85,7 +88,7 @@ def test_handshake_with_issued_certificates(ca):
     'Two nodes of one CA complete a mutual TLS handshake; the server sees the client as CN=<name>.'
     s = tlscerts.issue(ca, 'server', ['127.0.0.1'])
     c = tlscerts.issue(ca, 'client', [])
-    peer, error = handshake(*s, *c, ca/'ca.crt')
+    peer, error, _ = handshake(*s, *c, ca/'ca.crt')
     assert error is None
     assert dict(x[0] for x in peer['subject'])['commonName'] == 'client'
 
@@ -99,15 +102,17 @@ def test_handshake_refused(ca, tmp_path_factory):
     elsewhere = tlscerts.issue(ca, 'elsewhere', ['10.9.9.9'])
     foreign = tlscerts.issue(other, 'foreign', ['127.0.0.1'])
     # the client checks the address it connects to
-    _, error = handshake(*elsewhere, *c, ca/'ca.crt')
+    _, error, _ = handshake(*elsewhere, *c, ca/'ca.crt')
     assert isinstance(error, ssl.SSLCertVerificationError)
     # ... unless told not to (the certificate must still come from the CA)
-    _, error = handshake(*elsewhere, *c, ca/'ca.crt', checkHostname=False)
+    _, error, _ = handshake(*elsewhere, *c, ca/'ca.crt', checkHostname=False)
     assert error is None
     # the server requires a client certificate of its CA (TLS 1.3: the client learns it at its first read)
     for clientCert, clientKey in ((None, None), foreign):
-        peer, error = handshake(*s, clientCert, clientKey, ca/'ca.crt')
+        peer, error, serverError = handshake(*s, clientCert, clientKey, ca/'ca.crt')
         assert peer is None and error is not None
+        # the refusal is the server's
+        assert isinstance(serverError, ssl.SSLError)
 
 
 def test_nothing_overwritten(ca):
