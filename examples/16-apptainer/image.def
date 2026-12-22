@@ -12,7 +12,7 @@ From: python:3.12-slim
     # mupif of the branch fix/review-findings, pinned (master or a release once merged): the job must read
     # the job arguments the execution server writes (a JSON file since the review fixes; older mupif
     # expected them pickled on the command line)
-    pip install --no-cache-dir "https://github.com/mupif/mupif/archive/c8614a72cda7772e439a6dc78e8e8421040d6d5b.tar.gz"
+    pip install --no-cache-dir "https://github.com/mupif/mupif/archive/946c0c59e2e37f83d31a77a977e86f830a638bf8.tar.gz"
 
 %labels
     org.mupif.example 16

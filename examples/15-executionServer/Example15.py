@@ -28,7 +28,7 @@ class Example15(mp.Workflow):
                  'Description': 'Cumulative time', 'Units': 's', 'Origin': 'Simulated', 'ValueType': 'Scalar'}
             ],
             # only the model ID (and version): any execution server can run it
-            'Models': [{'Name': 'm1', 'ModelID': 'mupif-example15', 'ModelVersion': '1.1'}]
+            'Models': [{'Name': 'm1', 'ModelID': 'mupif-example15', 'ModelVersion': '1.2'}]
         }
         super().__init__(metadata=MD)
         self.updateMetadata(metadata)
